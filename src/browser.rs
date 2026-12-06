@@ -410,17 +410,7 @@ impl Browser {
         } else {
             self.active + 1
         };
-        self.next_tab_id += 1;
-        self.tabs.insert(
-            ix,
-            Tab {
-                id: self.next_tab_id,
-                view: None,
-                visited: None,
-                typed: false,
-                _subscription: None,
-            },
-        );
+        self.insert_tab(ix);
         if let Some(url) = url {
             self.create_view(ix, &url, window, cx);
         }
@@ -435,6 +425,14 @@ impl Browser {
             return;
         }
         let ix = self.active + 1;
+        self.insert_tab(ix);
+        let view = self.create_view(ix, &url, window, cx);
+        view.update(cx, |view, _| view.set_hidden(true));
+        cx.notify();
+    }
+
+    /// Puts a new tab without a page at `ix`.
+    fn insert_tab(&mut self, ix: usize) {
         self.next_tab_id += 1;
         self.tabs.insert(
             ix,
@@ -446,7 +444,31 @@ impl Browser {
                 _subscription: None,
             },
         );
-        let view = self.create_view(ix, &url, window, cx);
+    }
+
+    /// Opens a copy of tab `ix` directly after it, at the page it shows, for
+    /// a tab right-clicked. The active tab stays in front, as for a link
+    /// right-clicked. The copy starts without the tab's back and forward
+    /// history, which CEF can't copy. A tab without a page has nothing to copy.
+    fn duplicate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(url) = self
+            .tabs
+            .get(ix)
+            .and_then(|tab| tab.view.as_ref())
+            .map(|view| view.read(cx).url())
+            .filter(|url| !url.is_empty())
+        else {
+            return;
+        };
+        let at = ix + 1;
+        self.insert_tab(at);
+        if at <= self.active {
+            self.active += 1;
+        }
+        // Widths kept for closing tabs under the pointer would leave the
+        // copy no room.
+        self.frozen_widths = None;
+        let view = self.create_view(at, &url, window, cx);
         view.update(cx, |view, _| view.set_hidden(true));
         cx.notify();
     }
@@ -698,17 +720,7 @@ impl Browser {
             return;
         };
         let ix = ix.min(self.tabs.len());
-        self.next_tab_id += 1;
-        self.tabs.insert(
-            ix,
-            Tab {
-                id: self.next_tab_id,
-                view: None,
-                visited: None,
-                typed: false,
-                _subscription: None,
-            },
-        );
+        self.insert_tab(ix);
         self.create_view(ix, &url, window, cx);
         self.activate(ix, window, cx);
     }
@@ -1295,6 +1307,12 @@ impl Browser {
                 .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                     this.click_address(event, window, cx)
                 }))
+                .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.is_right_click() {
+                        cx.stop_propagation();
+                        this.duplicate_tab(ix, window, cx);
+                    }
+                }))
         });
         div()
             .id("active-tab")
@@ -1347,6 +1365,11 @@ impl Browser {
                 })
             })
             .on_drag_move(cx.listener(move |this, event, _, cx| this.drag_over_tab(ix, event, cx)))
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.is_right_click() && !this.editing {
+                    this.duplicate_tab(ix, window, cx);
+                }
+            }))
             .child(
                 div()
                     .flex()
@@ -1476,6 +1499,11 @@ impl Browser {
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.is_right_click() {
+                    this.duplicate_tab(ix, window, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| {
