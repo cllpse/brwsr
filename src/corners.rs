@@ -15,7 +15,14 @@
 //! once at startup. A window rule that rounds this window differently isn't
 //! seen. Fullscreen windows aren't rounded.
 
-use std::{process::Command, sync::OnceLock};
+use gpui_wgpu::wgpu;
+use std::{
+    process::Command,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 
 /// Hyprland's `decoration:rounding` and `decoration:rounding_power`; `None`
 /// when not on Hyprland or it didn't say.
@@ -147,6 +154,154 @@ impl Patches {
             .map(|(_, (x, y))| (x, y, e, e))
             .collect()
     }
+}
+
+/// A square of a frame: x, y, width and height, in pixels.
+type Square = (u32, u32, u32, u32);
+
+/// Reads the page's corner pixels back from a frame, so GPUI redraws its
+/// copy of them only when they changed. A page can repaint all of itself
+/// many times a second (a video page's controls, at 15 a second) while its
+/// corners stay the same, and each redraw is a full-window GPUI frame that
+/// the compositor composites again (about 1 W at 4K).
+pub struct Probe {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    /// The staging buffer, and the squares it holds.
+    buffer: Option<(wgpu::Buffer, Vec<Square>)>,
+    /// Where the read started last is (see the `READ_*` states).
+    state: Arc<AtomicU8>,
+    /// The pixels read when they last changed: what GPUI drew.
+    last: Option<Vec<u8>>,
+}
+
+/// How far a channel may drift from what GPUI drew before it redraws: a
+/// page's background tinted by a playing video (YouTube's ambient mode)
+/// changes by a level or two a frame. Out of 255; unseen in a few pixels.
+const TOLERANCE: u8 = 8;
+
+const READ_IDLE: u8 = 0;
+const READ_PENDING: u8 = 1;
+const READ_DONE: u8 = 2;
+const READ_FAILED: u8 = 3;
+
+impl Probe {
+    pub fn new(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>) -> Self {
+        Self {
+            device,
+            queue,
+            buffer: None,
+            state: Arc::new(AtomicU8::new(READ_IDLE)),
+            last: None,
+        }
+    }
+
+    /// Whether a read is on its way.
+    pub fn busy(&self) -> bool {
+        self.state.load(Ordering::Acquire) != READ_IDLE
+    }
+
+    /// Starts reading `squares` (x, y, width, height, in the frame's pixels)
+    /// of `texture`, a frame with the page in its top left `content`.
+    pub fn start(&mut self, texture: &wgpu::Texture, content: (u32, u32), squares: &[(i32, i32, i32, i32)]) {
+        if self.busy() {
+            return;
+        }
+        let squares: Vec<Square> = squares
+            .iter()
+            .filter_map(|&(x, y, width, height)| {
+                let (x, y) = (x.max(0) as u32, y.max(0) as u32);
+                let width = (width.max(0) as u32).min(content.0.saturating_sub(x));
+                let height = (height.max(0) as u32).min(content.1.saturating_sub(y));
+                (width > 0 && height > 0).then_some((x, y, width, height))
+            })
+            .collect();
+        if squares.is_empty() {
+            return;
+        }
+        if self.buffer.as_ref().is_none_or(|(_, held)| *held != squares) {
+            let size = squares.iter().map(|&(_, _, width, height)| row_bytes(width) * u64::from(height)).sum();
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("page corners"),
+                size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.buffer = Some((buffer, squares));
+            self.last = None;
+        }
+        let Some((buffer, squares)) = &self.buffer else { return };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut offset = 0;
+        for &(x, y, width, height) in squares {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset,
+                        bytes_per_row: Some(row_bytes(width) as u32),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+            offset += row_bytes(width) * u64::from(height);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.state.store(READ_PENDING, Ordering::Release);
+        let state = self.state.clone();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            state.store(if result.is_ok() { READ_DONE } else { READ_FAILED }, Ordering::Release);
+        });
+    }
+
+    /// The read started last: `Some(true)` if the corners changed (beyond
+    /// `TOLERANCE`) since they last did, `Some(false)` if not, `None` while
+    /// it's on its way or none was started.
+    pub fn poll(&mut self) -> Option<bool> {
+        if self.state.load(Ordering::Acquire) == READ_PENDING {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+        }
+        match self.state.load(Ordering::Acquire) {
+            READ_DONE => {
+                let (buffer, _) = self.buffer.as_ref()?;
+                let pixels = buffer.get_mapped_range(..).ok().map(|view| view.to_vec());
+                buffer.unmap();
+                self.state.store(READ_IDLE, Ordering::Release);
+                // Against what GPUI drew last, so changes add up.
+                let changed = match (&pixels, &self.last) {
+                    (Some(new), Some(drawn)) => new
+                        .iter()
+                        .zip(drawn)
+                        .any(|(a, b)| a.abs_diff(*b) > TOLERANCE),
+                    _ => true,
+                };
+                if changed {
+                    self.last = pixels;
+                }
+                Some(changed)
+            }
+            READ_FAILED => {
+                self.state.store(READ_IDLE, Ordering::Release);
+                self.last = None;
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A row of `width` pixels in the staging buffer: copies need rows a
+/// multiple of 256 bytes apart.
+fn row_bytes(width: u32) -> u64 {
+    let align = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    (u64::from(width) * 4).div_ceil(align) * align
 }
 
 /// Whether two rectangles (x, y, width, height) overlap.

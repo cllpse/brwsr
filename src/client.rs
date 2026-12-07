@@ -102,6 +102,9 @@ pub struct State {
     /// A frame shown through the subsurface changed one of them since GPUI
     /// last drew.
     pub corners_changed: bool,
+    /// The page entered (`true`) or left its fullscreen (the Fullscreen API)
+    /// since the view last looked.
+    pub fullscreen_request: Option<bool>,
 }
 
 impl State {
@@ -310,6 +313,12 @@ wrap_display_handler! {
                 return 1;
             }
             crate::adblock::on_console_message(browser, &message) as _
+        }
+
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: ::std::os::raw::c_int) {
+            // Off-screen, CEF only resizes the content: the window goes
+            // fullscreen in the browser (see `Browser::on_webview_event`).
+            self.handlers.update(|state| state.fullscreen_request = Some(fullscreen != 0));
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {

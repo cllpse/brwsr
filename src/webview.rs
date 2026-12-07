@@ -12,7 +12,7 @@
 
 use crate::{
     client::{self, PaintedFrame, SharedState, State},
-    corners::Patches,
+    corners::{Patches, Probe},
     keys,
     subsurface::PageSurface,
 };
@@ -35,8 +35,9 @@ use std::{
 /// multiplies with this one.
 const PAGE_ZOOM: f32 = 1.5;
 
-/// How often, at most, GPUI redraws to keep its copy of the page's corners
-/// (see `corners.rs`) up to date while the page changes there.
+/// How often, at most, the page's corners are read back (see
+/// `corners::Probe`) while the page changes there, so GPUI's copy of them
+/// keeps up.
 const CORNER_REFRESH: Duration = Duration::from_millis(1000 / 30);
 
 /// The view's size in the page's pixels (DIPs), for `size` in GPUI's.
@@ -56,6 +57,8 @@ pub enum WebViewEvent {
     OpenLinkTab(String),
     /// The page was right-clicked.
     RightClick(RightClick),
+    /// The page entered (`true`) or left its fullscreen.
+    Fullscreen(bool),
 }
 
 /// What a right-click in the page was on.
@@ -89,8 +92,9 @@ pub struct WebView {
     /// The same for the page's corners under its subsurface (see
     /// `corners.rs`): the frame, while `placeholder` stands for nothing.
     corner_image: Arc<RenderImage>,
-    /// When GPUI last drew with the newest frame, for the corners.
-    corners_drawn: Option<Instant>,
+    /// Reads the page's corners back, and when it last started.
+    probe: Option<Probe>,
+    corners_probed: Option<Instant>,
     /// CPU path: the newest frame.
     cpu_image: Option<Arc<RenderImage>>,
     /// GPU path: the newest frame, and the part of it with the page.
@@ -103,6 +107,10 @@ pub struct WebView {
     /// Size of the shown frame, so a resize doesn't stretch it.
     frame_size: Option<Size<Pixels>>,
     hidden: bool,
+    /// Hidden, but drawn by Chromium all the same (see `warm`).
+    warm: bool,
+    /// The page is in its fullscreen (the Fullscreen API).
+    fullscreen: bool,
     /// The frame rate CEF was last given (see `frame_rate.rs`).
     rate: i32,
     _subscriptions: Vec<Subscription>,
@@ -190,6 +198,13 @@ impl WebView {
         state.borrow_mut().page_wanted = shared_texture
             && std::env::var_os("BRWSR_NO_SUBSURFACE").is_none()
             && std::env::var_os("BRWSR_COPY_FRAMES").is_none();
+        // The subsurface now, rather than once the view is first drawn: a
+        // background tab's frames (see `set_warm`) are there to show at once.
+        if state.borrow().page_wanted
+            && let Ok(page) = PageSurface::new(window)
+        {
+            state.borrow_mut().page = page;
+        }
         let browser = client::create_browser(state.clone(), url, frame_rate, shared_texture);
 
         let focus = cx.focus_handle();
@@ -223,7 +238,8 @@ impl WebView {
             focus,
             placeholder,
             corner_image,
-            corners_drawn: None,
+            probe: None,
+            corners_probed: None,
             cpu_image: None,
             gpu_frame: None,
             showing_gpu_frame: false,
@@ -231,6 +247,8 @@ impl WebView {
             stale_images: Vec::new(),
             frame_size: None,
             hidden: false,
+            warm: false,
+            fullscreen: false,
             rate: frame_rate,
             _subscriptions: subscriptions,
         }
@@ -302,6 +320,15 @@ impl WebView {
         }
     }
 
+    /// Takes the page out of its fullscreen (Esc, F11, another tab).
+    pub fn exit_fullscreen(&self) {
+        if self.fullscreen
+            && let Some(host) = self.host()
+        {
+            host.exit_fullscreen(1);
+        }
+    }
+
     pub fn stop(&self) {
         if let Some(browser) = &self.browser {
             browser.stop_load();
@@ -327,9 +354,42 @@ impl WebView {
                 page.set_visible(!hidden);
             }
         }
+        let was_warm = std::mem::take(&mut self.warm);
         if let Some(host) = self.host() {
-            host.was_hidden(hidden as _);
+            if !(was_warm && !hidden) {
+                host.was_hidden(hidden as _);
+            }
             if !hidden {
+                host.invalidate(cef::PaintElementType::VIEW);
+            }
+        }
+    }
+
+    /// A background tab the pointer rests on: Chromium draws it, still
+    /// hidden, so a click shows it up to date at once (as Chrome warms a tab
+    /// on hover). Cooled again if the pointer leaves without a click.
+    pub fn set_warm(&mut self, warm: bool, window: &Window) {
+        if !self.hidden || warm == self.warm {
+            return;
+        }
+        self.warm = warm;
+        // A tab opened before the window was ready has no subsurface yet.
+        {
+            let mut state = self.state.borrow_mut();
+            if warm
+                && state.page_wanted
+                && state.page.is_none()
+                && let Ok(page) = PageSurface::new(window)
+            {
+                state.page = page;
+                if let Some(page) = &mut state.page {
+                    page.set_visible(false);
+                }
+            }
+        }
+        if let Some(host) = self.host() {
+            host.was_hidden(!warm as _);
+            if warm {
                 host.invalidate(cef::PaintElementType::VIEW);
             }
         }
@@ -369,6 +429,13 @@ impl WebView {
     /// Picks up what CEF's handlers changed during the last pump.
     fn flush(&mut self, cx: &mut Context<Self>) {
         self.pace();
+        let fullscreen = self.state.borrow_mut().fullscreen_request.take();
+        if let Some(fullscreen) = fullscreen
+            && fullscreen != self.fullscreen
+        {
+            self.fullscreen = fullscreen;
+            cx.emit(WebViewEvent::Fullscreen(fullscreen));
+        }
         let (changed, new_frame, open_requests, link_requests, context_menu, origin) = {
             let mut state = self.state.borrow_mut();
             (
@@ -383,12 +450,7 @@ impl WebView {
         if changed {
             self.update_favicon();
         }
-        // A frame changed the page's corners: GPUI's copy of them follows,
-        // CORNER_REFRESH apart at most.
-        let refresh_corners = self.state.borrow().corners_changed
-            && self
-                .corners_drawn
-                .is_none_or(|drawn| drawn.elapsed() >= CORNER_REFRESH);
+        let refresh_corners = self.check_corners();
         if changed || new_frame || refresh_corners {
             cx.notify();
         }
@@ -413,6 +475,40 @@ impl WebView {
                 frame: request.frame,
             }));
         }
+    }
+
+    /// A frame changed the page where its corners are: reads them back,
+    /// CORNER_REFRESH apart at most. Returns whether a read found them
+    /// changed, so GPUI redraws its copy.
+    fn check_corners(&mut self) -> bool {
+        let changed = self.probe.as_mut().and_then(Probe::poll).unwrap_or(false);
+        let mut state = self.state.borrow_mut();
+        let due = state.corners_changed
+            && self.corners_probed.is_none_or(|at| at.elapsed() >= CORNER_REFRESH)
+            && !self.probe.as_ref().is_some_and(Probe::busy);
+        if !due {
+            return changed;
+        }
+        let frame = match &state.frame {
+            Some(PaintedFrame::Gpu(texture, content)) => Some((texture.clone(), *content)),
+            _ => self.gpu_frame.clone(),
+        };
+        let Some((texture, content)) = frame else {
+            return changed;
+        };
+        let probe = match &mut self.probe {
+            Some(probe) => probe,
+            None => {
+                let Some((device, queue)) = gpui_wgpu::external_texture::device() else {
+                    return true;
+                };
+                self.probe.insert(Probe::new(device, queue))
+            }
+        };
+        probe.start(&texture, content, &state.corner_squares);
+        state.corners_changed = false;
+        self.corners_probed = Some(Instant::now());
+        changed
     }
 
     fn update_favicon(&mut self) {
@@ -592,7 +688,6 @@ impl Render for WebView {
         } else {
             None
         };
-        self.corners_drawn = Some(Instant::now());
         self.state.borrow_mut().corners_changed = false;
         let image = if self.showing_gpu_frame {
             Some(self.placeholder.clone())
@@ -747,6 +842,13 @@ impl Render for WebView {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.input();
+                // Esc leaves the page's fullscreen, as in Chrome; the page
+                // doesn't get it.
+                if this.fullscreen && event.keystroke.key == "escape" {
+                    this.exit_fullscreen();
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(host) = this.host() {
                     for key in keys::key_events(&event.keystroke, true, event.is_held) {
                         host.send_key_event(Some(&key));

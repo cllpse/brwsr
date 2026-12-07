@@ -285,8 +285,9 @@ impl PageSurface {
             self.subsurface.set_position(view.origin.0, view.origin.1);
         }
         // Crop the shown frame to the new size now, rather than at the next
-        // frame: a subsurface isn't clipped to its window.
-        if self.mapped && old != Some(view) {
+        // frame: a subsurface isn't clipped to its window. A frame that came
+        // before the view was placed (a tab never shown) shows now.
+        if (self.mapped && old != Some(view)) || (!self.mapped && old.is_none()) {
             self.show_last();
         }
         // Covered: GPUI draws the page in the frame this prepaint is for
@@ -300,17 +301,26 @@ impl PageSurface {
         }
     }
 
-    /// Hidden (a background tab): unmapped, and its buffers released.
+    /// Hidden (a background tab): unmapped, and its buffers released but the
+    /// newest frame's. Shown again: that frame (or a newer one that came
+    /// meanwhile) is back at once, until Chromium draws the page anew. It
+    /// costs no memory: the web view keeps the same buffer for GPUI to draw.
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
-        if !visible {
-            self.unmap();
-            self.last = None;
-            for buffer in self.buffers.drain(..) {
+        if visible {
+            self.show_last();
+            return;
+        }
+        self.unmap();
+        let last_key = self.last.map(|(key, _)| key);
+        self.buffers.retain(|buffer| {
+            let keep = Some(buffer.key) == last_key;
+            if !keep {
                 buffer.buffer.destroy();
             }
-            self.globals.flush();
-        }
+            keep
+        });
+        self.globals.flush();
     }
 
     /// GPUI draws something over the page: GPUI shows the page meanwhile.

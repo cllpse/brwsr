@@ -85,6 +85,10 @@ const ACTIVE_CONTROLS: u64 = 1 << 63;
 /// `cef_app::hold_pump`): until shortly after the animation's last frame.
 const HOLD_AFTER_FRAME: Duration = Duration::from_millis(40);
 
+/// How long the pointer rests on a background tab before Chromium draws it
+/// (see `WebView::set_warm`): long enough to pass over tabs on the way.
+const WARM_AFTER: Duration = Duration::from_millis(100);
+
 /// The suggestions' widest and narrowest, their corners, and their rows'.
 const SUGGESTIONS_MAX_WIDTH: f32 = 1000.;
 const SUGGESTIONS_MIN_WIDTH: f32 = 600.;
@@ -150,6 +154,16 @@ pub fn init(cx: &mut App) {
     }
 }
 
+/// A page's fullscreen, while it lasts.
+#[derive(Clone, Copy)]
+struct PageFullscreen {
+    /// Whether the window was fullscreen already, so it stays so after.
+    window_was: bool,
+    /// Whether the window has been seen fullscreen since: once it has, the
+    /// window leaving fullscreen (F11, the compositor) ends the page's too.
+    window_is: bool,
+}
+
 struct Tab {
     /// Stays the same while the tab moves around.
     id: u64,
@@ -212,6 +226,7 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let browser = &self.browser;
         let bar = cx.global::<Look>().bar;
+        let page_fullscreen = browser.update(cx, |browser, cx| browser.page_fullscreen(window, cx));
         let suggestions = browser.update(cx, |browser, cx| browser.render_suggestions(window, cx));
         let page = browser.read(cx).active_view().cloned();
         let context_menu = browser
@@ -261,14 +276,16 @@ impl Render for BrowserWindow {
                 b.toggle_bookmark(cx)
             }))
             .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen())
-            .child(
-                browser.clone().cached(
-                    StyleRefinement::default()
-                        .w_full()
-                        .h(px(toolbar::HEIGHT))
-                        .flex_none(),
-                ),
-            )
+            .when(!page_fullscreen, |this| {
+                this.child(
+                    browser.clone().cached(
+                        StyleRefinement::default()
+                            .w_full()
+                            .h(px(toolbar::HEIGHT))
+                            .flex_none(),
+                    ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -308,6 +325,13 @@ pub struct Browser {
     grab_hovered: bool,
     /// The inactive tab under the pointer, whose separators are hidden.
     hovered_tab: Option<usize>,
+    /// The background tab drawn because the pointer rests on it (by id), and
+    /// the wait before it is.
+    warm_tab: Option<u64>,
+    warming: Option<Task<()>>,
+    /// The active page is in its fullscreen: the window is fullscreen and
+    /// the toolbar hidden (see `PageFullscreen`).
+    page_fullscreen: Option<PageFullscreen>,
     /// The smart search field's suggestions.
     omnibox: Omnibox,
     /// Where the active tab was last drawn: suggestions show under it.
@@ -370,6 +394,9 @@ impl Browser {
             active_hovered: false,
             grab_hovered: false,
             hovered_tab: None,
+            warm_tab: None,
+            warming: None,
+            page_fullscreen: None,
             omnibox: Omnibox::default(),
             active_tab_bounds: Rc::default(),
             favicons: HashMap::new(),
@@ -540,9 +567,56 @@ impl Browser {
         view
     }
 
+    /// The pointer rests on background tab `ix`, or on none: Chromium draws
+    /// that tab after `WARM_AFTER`, and stops drawing the one before.
+    fn warm(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = ix
+            .filter(|&ix| ix != self.active)
+            .and_then(|ix| self.tabs.get(ix))
+            .filter(|tab| tab.view.is_some())
+            .map(|tab| tab.id);
+        if id == self.warm_tab {
+            return;
+        }
+        self.warming = None;
+        if let Some(view) = self.warm_tab.take().and_then(|id| self.view_of(id)) {
+            view.update(cx, |view, _| view.set_warm(false, window));
+        }
+        let Some(id) = id else { return };
+        self.warm_tab = Some(id);
+        self.warming = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(WARM_AFTER).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(view) = this.view_of(id) {
+                    view.update(cx, |view, _| view.set_warm(true, window));
+                }
+            });
+        }));
+    }
+
+    /// The page of the tab with this id, if it has one.
+    fn view_of(&self, id: u64) -> Option<Entity<WebView>> {
+        self.tabs.iter().find(|tab| tab.id == id)?.view.clone()
+    }
+
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
+        }
+        // A page in its fullscreen leaves it for another tab, as in Chrome.
+        if ix != self.active
+            && self.page_fullscreen.is_some()
+            && let Some(view) = self.active_view()
+        {
+            view.read(cx).exit_fullscreen();
+        }
+        // The warm tab is shown now, or it goes back to being hidden.
+        self.warming = None;
+        if let Some(id) = self.warm_tab.take()
+            && self.tabs[ix].id != id
+            && let Some(view) = self.view_of(id)
+        {
+            view.update(cx, |view, _| view.set_warm(false, window));
         }
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(view) = &tab.view {
@@ -1206,7 +1280,48 @@ impl Browser {
             }
             WebViewEvent::OpenLinkTab(url) => self.open_link_tab(url.clone(), window, cx),
             WebViewEvent::RightClick(click) => self.on_right_click(view, click, window, cx),
+            WebViewEvent::Fullscreen(true) if self.active_view() == Some(view) => {
+                self.page_fullscreen = Some(PageFullscreen {
+                    window_was: window.is_fullscreen(),
+                    window_is: window.is_fullscreen(),
+                });
+                if !window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+                cx.notify();
+            }
+            // Another tab's page went fullscreen: it isn't shown, so it
+            // leaves at once.
+            WebViewEvent::Fullscreen(true) => view.read(cx).exit_fullscreen(),
+            WebViewEvent::Fullscreen(false) => {
+                if let Some(page) = self.page_fullscreen.take()
+                    && !page.window_was
+                    && window.is_fullscreen()
+                {
+                    window.toggle_fullscreen();
+                }
+                cx.notify();
+            }
         }
+    }
+
+    /// Whether the active page is in its fullscreen, so the toolbar hides.
+    /// Notices the window leaving fullscreen by other means (F11, the
+    /// compositor), which ends the page's: call as the window renders.
+    fn page_fullscreen(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(page) = &mut self.page_fullscreen else {
+            return false;
+        };
+        if window.is_fullscreen() {
+            page.window_is = true;
+        } else if page.window_is {
+            if let Some(view) = self.active_view() {
+                view.read(cx).exit_fullscreen();
+            }
+            self.page_fullscreen = None;
+            return false;
+        }
+        true
     }
 
     /// The active tab: its favicon and the smart search field. While the tab
@@ -1487,7 +1602,7 @@ impl Browser {
             .cursor_pointer()
             .text_color(look.text)
             .hover(move |style| style.bg(hover).text_color(strong))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 let now = match (*hovered, this.hovered_tab) {
                     (true, _) => Some(ix),
                     (false, Some(was)) if was == ix => None,
@@ -1495,6 +1610,7 @@ impl Browser {
                 };
                 if now != this.hovered_tab {
                     this.hovered_tab = now;
+                    this.warm(now, window, cx);
                     cx.notify();
                 }
             }))
