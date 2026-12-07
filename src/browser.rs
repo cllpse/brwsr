@@ -1413,10 +1413,10 @@ impl Browser {
                 .top_0()
                 .left_0()
                 .size_full()
-                // Keeps the pointer from the field underneath, and shows a
-                // hand as over inactive tabs, not the field's text cursor.
+                // Keeps the pointer from the field underneath, and shows the
+                // arrow as over inactive tabs, not the field's text cursor.
                 .occlude()
-                .cursor_pointer()
+                .cursor_default()
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     if this.grab_hovered != *hovered {
                         this.grab_hovered = *hovered;
@@ -1461,9 +1461,9 @@ impl Browser {
                 .absolute()
                 .size_full()
             })
-            // A hand, as over inactive tabs; the field shows a text cursor
-            // once it's being edited.
-            .cursor_pointer()
+            // The arrow, as over inactive tabs; the field shows a text
+            // cursor once it's being edited.
+            .cursor_default()
             // Escape leaves the field for the page, which puts the title back.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
@@ -1606,7 +1606,9 @@ impl Browser {
             .h_full()
             .rounded(px(TAB_RADIUS))
             .overflow_hidden()
-            .cursor_pointer()
+            // The arrow; the hand only over its close button, as over
+            // every button.
+            .cursor_default()
             .text_color(look.text)
             .hover(move |style| style.bg(hover).text_color(strong))
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
@@ -1683,6 +1685,7 @@ impl Browser {
                                         .items_center()
                                         .justify_center()
                                         .opacity(close)
+                                        .cursor_pointer()
                                         .child(
                                             // The title's color while the tab
                                             // isn't hovered; the accent over
