@@ -164,25 +164,26 @@ fn path(name: &str) -> PathBuf {
     crate::cef_app::data_dir().join(name)
 }
 
-/// The list saved in `name`. One that can't be read is set aside (as
-/// `<name>.unreadable`) rather than overwritten by the next save.
-fn read<T: DeserializeOwned>(name: &str) -> Vec<T> {
+/// What's saved in `name` (in the data folder), or the default if nothing
+/// is. A file that can't be read is set aside (as `<name>.unreadable`)
+/// rather than overwritten by the next save.
+pub fn read<T: DeserializeOwned + Default>(name: &str) -> T {
     let path = path(name);
     let Ok(bytes) = fs::read(&path) else {
-        return Vec::new();
+        return T::default();
     };
     serde_json::from_slice(&bytes).unwrap_or_else(|error| {
         eprintln!("brwsr: can't read {}: {error}", path.display());
         let _ = fs::rename(&path, path.with_extension("unreadable"));
-        Vec::new()
+        T::default()
     })
 }
 
-/// Saves `items` in `name`, replacing it whole.
-fn write<T: Serialize>(name: &str, items: &[T]) {
+/// Saves `value` in `name` (in the data folder), replacing it whole.
+pub fn write<T: Serialize + ?Sized>(name: &str, value: &T) {
     let path = path(name);
     let saving = path.with_extension("saving");
-    let result = serde_json::to_vec(items)
+    let result = serde_json::to_vec(value)
         .map_err(|error| error.to_string())
         .and_then(|bytes| fs::write(&saving, bytes).map_err(|error| error.to_string()))
         .and_then(|()| fs::rename(&saving, &path).map_err(|error| error.to_string()));

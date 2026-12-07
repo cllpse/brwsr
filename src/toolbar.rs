@@ -1,8 +1,9 @@
 //! The toolbar's pieces: on the left back, forward and reload; in the
-//! middle the tabs; on the right new tab, bookmarks and history, each group
-//! in a pill. This module holds the icons (`assets/icons`, Material Symbols)
-//! and the shared pieces; `browser.rs` lays them out, and the colors and
-//! font come from the desktop's theme (`theme.rs`).
+//! middle the tabs; on the right new tab, downloads, bookmarks, history and
+//! settings, each group in a pill. All but settings can be hidden (see
+//! `settings.rs`). This module holds the icons (`assets/icons`, Material
+//! Symbols) and the shared pieces; `browser.rs` lays them out, and the
+//! colors and font come from the desktop's theme (`theme.rs`).
 //!
 //! Sizes are a 56 px high design at 1.25×, each rounded to a whole pixel:
 //! on a display at scale 1, an edge between pixels is drawn blurred. The
@@ -11,8 +12,9 @@
 //! the pills, every gap is 4 px, and buttons and tabs fill the rest.
 
 use crate::theme::Look;
+use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::OnceLock};
 
 /// The toolbar's height, in logical pixels.
 pub const HEIGHT: f32 = 70.;
@@ -28,8 +30,14 @@ pub const PILL_PADDING: f32 = 4.;
 const BUTTON: f32 = PILL_HEIGHT - 2. * PILL_PADDING;
 const BUTTON_ICON: f32 = 30.;
 
-/// A pill of three buttons, as on either side of the tabs.
-pub const BUTTON_PILL_WIDTH: f32 = 4. * PILL_PADDING + 3. * BUTTON;
+/// A pill of `buttons` buttons; none take no room.
+pub fn pill_width(buttons: usize) -> f32 {
+    if buttons == 0 {
+        0.
+    } else {
+        (buttons + 1) as f32 * PILL_PADDING + buttons as f32 * BUTTON
+    }
+}
 
 /// A tab's icons: bookmark, close, and the slot its favicon sits in.
 pub const TAB_ICON: f32 = 24.;
@@ -54,8 +62,10 @@ pub enum Icon {
     Reload,
     Stop,
     NewTab,
+    Downloads,
     Bookmarks,
     History,
+    Settings,
     Bookmark,
     BookmarkFilled,
     Close,
@@ -74,8 +84,10 @@ impl Icon {
             Icon::Reload => "brwsr/reload.svg",
             Icon::Stop | Icon::Close => "brwsr/close.svg",
             Icon::NewTab => "brwsr/new-tab.svg",
+            Icon::Downloads => "brwsr/downloads.svg",
             Icon::Bookmarks => "brwsr/bookmarks.svg",
             Icon::History => "brwsr/history.svg",
+            Icon::Settings => "brwsr/settings.svg",
             Icon::Bookmark => "brwsr/bookmark.svg",
             Icon::BookmarkFilled => "brwsr/bookmark-filled.svg",
             Icon::Sound => "brwsr/sound.svg",
@@ -115,8 +127,16 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/new-tab.svg"),
     ),
     (
+        "brwsr/downloads.svg",
+        include_bytes!("../assets/icons/downloads.svg"),
+    ),
+    (
         "brwsr/bookmarks.svg",
         include_bytes!("../assets/icons/bookmarks.svg"),
+    ),
+    (
+        "brwsr/settings.svg",
+        include_bytes!("../assets/icons/settings.svg"),
     ),
     (
         "brwsr/history.svg",
@@ -187,4 +207,31 @@ pub fn icon_button(id: &'static str, glyph: Icon, enabled: bool, look: &Look) ->
                     this.group_hover(id, move |style| style.text_color(strong))
                 }),
         )
+}
+
+/// Wakes `watch` from any thread.
+static CHANGED: OnceLock<mpsc::UnboundedSender<()>> = OnceLock::new();
+
+/// Something the toolbar shows changed off GPUI's thread (a setting, the
+/// downloads): the windows redraw.
+pub fn changed() {
+    if let Some(changed) = CHANGED.get() {
+        let _ = changed.unbounded_send(());
+    }
+}
+
+/// Redraws the windows whenever `changed` is called. Call once, at start.
+pub fn watch(cx: &mut App) {
+    let (sender, mut receiver) = mpsc::unbounded();
+    if CHANGED.set(sender).is_err() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        while receiver.next().await.is_some() {
+            while receiver.try_recv().is_ok() {}
+            // Redraws cached views too, as the toolbar is.
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
 }

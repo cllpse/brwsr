@@ -37,7 +37,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 struct List {
@@ -108,10 +108,6 @@ fn engine() -> Option<Arc<Engine>> {
 
 fn enabled() -> bool {
     std::env::var_os("BRWSR_NO_ADBLOCK").is_none()
-}
-
-fn debug() -> bool {
-    std::env::var_os("BRWSR_DEBUG").is_some()
 }
 
 /// Loads the saved engine, then keeps the lists (and the engine) up to date,
@@ -235,7 +231,6 @@ fn expiry(list: &str) -> Duration {
 }
 
 fn build_engine(dir: &Path) -> Option<Engine> {
-    let started = Instant::now();
     let mut set = FilterSet::new(false);
     let mut lists = 0;
     for list in LISTS {
@@ -251,14 +246,7 @@ fn build_engine(dir: &Path) -> Option<Engine> {
     if lists == 0 {
         return None;
     }
-    let engine = Engine::new_with_filter_set(set);
-    if debug() {
-        eprintln!(
-            "adblock: built the engine from {lists} lists in {:.1?}",
-            started.elapsed()
-        );
-    }
-    Some(engine)
+    Some(Engine::new_with_filter_set(set))
 }
 
 fn load_engine(path: &Path) -> Option<Engine> {
@@ -596,14 +584,6 @@ pub fn on_load_start(frame: &mut Frame) {
     }
     let resources = engine.url_cosmetic_resources(&url);
     let (css, actions) = page_rules(&resources);
-    if debug() {
-        eprintln!(
-            "adblock: {url}: {} hide selectors, {} actions, generic hiding {}",
-            resources.hide_selectors.len(),
-            actions.len(),
-            !resources.generichide
-        );
-    }
     let generic = !resources.generichide;
     let mut script = resources.injected_script.clone();
     if !css.is_empty() || !actions.is_empty() || generic {

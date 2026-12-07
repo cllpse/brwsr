@@ -6,8 +6,8 @@
 //!   reported on X11) into an explicit AMD modifier; see `resolve_modifier`.
 //!   Without this the right/bottom edge blocks show garbage.
 //! - Chromium renders into a small pool of buffers (5 at 4K here) and reuses
-//!   a buffer only several frames after handing it to us (3 at the soonest,
-//!   measured with `BRWSR_PROFILE=1`). Each buffer is imported once
+//!   a buffer only several frames after handing it to us (3 at the
+//!   soonest). Each buffer is imported once
 //!   (recognized by its dmabuf inode), and GPUI draws the newest one directly
 //!   at the next vsync, without a copy. The buffers are implicitly
 //!   synchronized (GBM allocations on amdgpu): the kernel makes our draw wait
@@ -19,7 +19,6 @@
 //!   soon Chromium reuses buffers. That costs a full-frame GPU pass and a
 //!   frame-sized texture per browser.
 
-use crate::profile::{self, Counter};
 use ash::vk;
 use cef::{AcceleratedPaintInfo, sys::cef_color_type_t};
 use gpui_wgpu::wgpu::{self, hal::api::Vulkan};
@@ -210,9 +209,7 @@ impl FrameTexture {
             ((x + visible_width).max(1) as u32).min(width),
             ((y + visible_height).max(1) as u32).min(height),
         );
-        let (source, key, modifier) = profile::measure(Counter::Import, || unsafe {
-            self.imported(info, size, format)
-        })?;
+        let (source, key, modifier) = unsafe { self.imported(info, size, format) }?;
         let drm_format = match format.0 {
             wgpu::TextureFormat::Rgba8Unorm => crate::subsurface::DRM_FORMAT_XBGR8888,
             _ => crate::subsurface::DRM_FORMAT_XRGB8888,
@@ -289,9 +286,7 @@ impl FrameTexture {
         let frames = self.frames;
         self.imports
             .retain(|import| frames - import.last_used <= STALE_AFTER_FRAMES);
-        let pool = self.imports.len();
         if let Some(import) = self.imports.iter_mut().find(|import| import.key == key) {
-            profile::buffer_reuse(self.frames - import.last_used, pool);
             import.last_used = self.frames;
             return Ok((import.texture.clone(), key, import.modifier));
         }
@@ -482,12 +477,6 @@ impl FrameTexture {
                 .map(|(m, _)| m)
                 .ok_or_else(|| format!("no RADV modifier for swizzle mode {swizzle_mode}"))?
         };
-        if std::env::var_os("BRWSR_DEBUG").is_some() {
-            eprintln!(
-                "implicit layout {}x{}: amdgpu tiling_info={tiling:#x} (swizzle mode {swizzle_mode}) -> modifier {modifier:#018x}",
-                key.0, key.1
-            );
-        }
         self.implicit_modifier = Some((key, modifier));
         Ok(modifier)
     }
@@ -500,7 +489,6 @@ impl FrameTexture {
         target: &wgpu::Texture,
         region: (u32, u32, u32, u32),
     ) -> Result<(), String> {
-        let submit_cpu = profile::thread_cpu();
         let (raw_device, local_family, foreign_family, image) = unsafe {
             let hal_device = self.device.as_hal::<Vulkan>().ok_or("not Vulkan")?;
             let hal_texture = source.as_hal::<Vulkan>().ok_or("not Vulkan")?;
@@ -560,7 +548,6 @@ impl FrameTexture {
         );
         let release = self.ownership_transfer(&raw_device, image, local_family, foreign_family, false)?;
         self.queue.submit([acquire, encoder.finish(), release]);
-        profile::add(Counter::Submit, profile::thread_cpu().saturating_sub(submit_cpu));
         Ok(())
     }
 

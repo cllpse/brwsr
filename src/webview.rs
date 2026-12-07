@@ -62,6 +62,8 @@ pub enum WebViewEvent {
     RightClick(RightClick),
     /// The page entered (`true`) or left its fullscreen.
     Fullscreen(bool),
+    /// The tab was opened for a download, and shows nothing: it closes.
+    Close,
 }
 
 /// What a right-click in the page was on.
@@ -407,6 +409,11 @@ impl WebView {
         }
     }
 
+    /// CEF's id for the browser, while open.
+    pub fn browser_id(&self) -> Option<i32> {
+        self.browser.as_ref().map(|browser| browser.identifier())
+    }
+
     /// Asks CEF to close the browser; it finishes asynchronously.
     pub fn close(&mut self) {
         if let Some(browser) = self.browser.take()
@@ -473,6 +480,9 @@ impl WebView {
         {
             self.fullscreen = fullscreen;
             cx.emit(WebViewEvent::Fullscreen(fullscreen));
+        }
+        if std::mem::take(&mut self.state.borrow_mut().close_request) {
+            cx.emit(WebViewEvent::Close);
         }
         let (changed, new_frame, open_requests, link_requests, context_menu, origin) = {
             let mut state = self.state.borrow_mut();
@@ -692,7 +702,6 @@ impl Render for WebView {
             let _ = window.drop_image(image);
         }
         self.take_frame(window);
-        crate::profile::add(crate::profile::Counter::Render, Default::default());
 
         // While the page's subsurface shows it, GPUI draws nothing under
         // it but the slivers Hyprland cuts from its corners (see

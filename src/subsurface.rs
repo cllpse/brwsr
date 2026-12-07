@@ -66,18 +66,7 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
-/// `BRWSR_PRESENT_LOG=1`: for every frame the subsurface shows, prints to
-/// stderr when it was committed and when the compositor presented it (or
-/// that it was discarded, replaced before being shown), on CLOCK_MONOTONIC
-/// in nanoseconds, with the presentation flags (`wp_presentation_feedback`
-/// kind: 1 vsync, 2 hw_clock, 4 hw_completion, 8 zero_copy) and the size
-/// shown.
-pub fn present_log() -> bool {
-    static ON: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("BRWSR_PRESENT_LOG").is_some());
-    *ON
-}
-
+/// Now on CLOCK_MONOTONIC (the compositor's presentation clock), in ns.
 pub fn monotonic_ns() -> u64 {
     let mut time = libc::timespec {
         tv_sec: 0,
@@ -229,13 +218,10 @@ pub struct PageSurface {
     presented: Arc<Mutex<Vec<Presented>>>,
 }
 
-/// What a frame's presentation feedback needs: the surface's protocol id,
-/// when the frame was committed, the size shown (pixels), and where to
-/// report it.
+/// What a frame's presentation feedback needs: when the frame was
+/// committed, and where to report it.
 struct Feedback {
-    surface: u32,
     committed: u64,
-    size: (u32, u32),
     presented: Arc<Mutex<Vec<Presented>>>,
 }
 
@@ -449,7 +435,6 @@ impl PageSurface {
         // only if we were showing frames already.
         let damage = frame.damage.filter(|_| self.mapped);
         self.attach_last(damage);
-        crate::profile::add(crate::profile::Counter::Present, Default::default());
         true
     }
 
@@ -457,12 +442,6 @@ impl PageSurface {
         let registry = self.globals.registry.borrow();
         let dmabuf = registry.dmabuf.as_ref()?;
         if !registry.modifiers.contains(&(frame.format, frame.modifier)) {
-            if std::env::var_os("BRWSR_DEBUG").is_some() {
-                eprintln!(
-                    "brwsr: compositor can't import format {:#x} modifier {:#018x}; GPUI draws the page",
-                    frame.format, frame.modifier
-                );
-            }
             return None;
         }
         let params = dmabuf.create_params(&self.globals.qh, ());
@@ -535,9 +514,7 @@ impl PageSurface {
         self.surface.damage_buffer(x, y, w, h);
         if let Some(presentation) = &self.globals.registry.borrow().presentation {
             let feedback = Feedback {
-                surface: self.surface.id().protocol_id(),
                 committed: monotonic_ns(),
-                size: source,
                 presented: self.presented.clone(),
             };
             presentation.feedback(&self.surface, &self.globals.qh, feedback);
@@ -619,12 +596,6 @@ impl Dispatch<WlCallback, Sync> for Registry {
             }
             Sync::Bound => {
                 state.ready = true;
-                if std::env::var_os("BRWSR_DEBUG").is_some() {
-                    eprintln!(
-                        "brwsr: subsurfaces ready; compositor imports {} dmabuf format/modifier pairs",
-                        state.modifiers.len()
-                    );
-                }
             }
         }
     }
@@ -680,9 +651,6 @@ impl Dispatch<WpPresentation, ()> for Registry {
         use wayland_protocols::wp::presentation_time::client::wp_presentation::Event;
         if let Event::ClockId { clk_id } = event {
             state.monotonic_clock = clk_id == libc::CLOCK_MONOTONIC as u32;
-            if present_log() {
-                eprintln!("brwsr: present clock {clk_id}");
-            }
         }
     }
 }
@@ -696,13 +664,7 @@ impl Dispatch<WpPresentationFeedback, Feedback> for Registry {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Feedback {
-            surface,
-            committed,
-            size: (width, height),
-            ..
-        } = *feedback;
-        match event {
+        let shown = match event {
             wp_presentation_feedback::Event::Presented {
                 tv_sec_hi,
                 tv_sec_lo,
@@ -711,48 +673,29 @@ impl Dispatch<WpPresentationFeedback, Feedback> for Registry {
                 flags,
                 ..
             } => {
+                // Only frames shown at a vblank tell where the vblanks are.
+                let flags = flags.into_result().map(|kind| kind.bits()).unwrap_or(0);
+                if flags & wp_presentation_feedback::Kind::Vsync.bits() == 0 {
+                    return;
+                }
                 let seconds = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
                 let presented = seconds * 1_000_000_000 + u64::from(tv_nsec);
-                let flags = flags.into_result().map(|kind| kind.bits()).unwrap_or(0);
-                if present_log() {
-                    eprintln!(
-                        "brwsr: present surface {surface} committed {committed} presented {presented} refresh {refresh} flags {flags} size {width}x{height}"
-                    );
-                }
-                // Shown at a vblank, on our clock.
-                let vsync = flags & wp_presentation_feedback::Kind::Vsync.bits() != 0;
-                if vsync
-                    && state.monotonic_clock
-                    && let Ok(mut frames) = feedback.presented.lock()
-                {
-                    if frames.len() == MAX_PRESENTED {
-                        frames.remove(0);
-                    }
-                    frames.push(Presented {
-                        committed,
-                        shown: Some((presented, u64::from(refresh))),
-                    });
-                }
+                Some((presented, u64::from(refresh)))
             }
-            wp_presentation_feedback::Event::Discarded => {
-                if present_log() {
-                    eprintln!(
-                        "brwsr: present surface {surface} committed {committed} discarded size {width}x{height}"
-                    );
-                }
-                if state.monotonic_clock
-                    && let Ok(mut frames) = feedback.presented.lock()
-                {
-                    if frames.len() == MAX_PRESENTED {
-                        frames.remove(0);
-                    }
-                    frames.push(Presented {
-                        committed,
-                        shown: None,
-                    });
-                }
+            wp_presentation_feedback::Event::Discarded => None,
+            _ => return,
+        };
+        // Times on another clock than ours are no use.
+        if state.monotonic_clock
+            && let Ok(mut frames) = feedback.presented.lock()
+        {
+            if frames.len() == MAX_PRESENTED {
+                frames.remove(0);
             }
-            _ => {}
+            frames.push(Presented {
+                committed: feedback.committed,
+                shown,
+            });
         }
     }
 }

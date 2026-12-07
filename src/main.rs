@@ -14,8 +14,6 @@
 //!                             Chromium's buffer directly (see dmabuf.rs)
 //!   BRWSR_NO_SUBSURFACE=1   draw pages through GPUI instead of handing
 //!                             frames to the compositor (see subsurface.rs)
-//!   BRWSR_DEBUG=1           log how GPU frames are imported and shown
-//!   BRWSR_PROFILE=1         print main-thread timing once a second
 
 mod adblock;
 mod audio;
@@ -24,6 +22,7 @@ mod cef_app;
 mod client;
 mod corners;
 mod dmabuf;
+mod downloads;
 mod extensions;
 mod fades;
 mod frame_rate;
@@ -32,7 +31,7 @@ mod library;
 mod menu;
 mod motion;
 mod pages;
-mod profile;
+mod settings;
 mod subsurface;
 mod suggest;
 mod tab_widths;

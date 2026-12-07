@@ -55,14 +55,11 @@ pub fn start_inbox(after: fn(&mut gpui_kit::App), cx: &mut gpui_kit::App) {
     };
     cx.spawn(async move |cx| {
         while let Some(first) = receiver.next().await {
-            crate::profile::measure(crate::profile::Counter::Pump, || {
-                apply(first);
-                while let Ok(update) = receiver.try_recv() {
-                    apply(update);
-                }
-            });
+            apply(first);
+            while let Ok(update) = receiver.try_recv() {
+                apply(update);
+            }
             cx.update(after);
-            crate::profile::report();
         }
     })
     .detach();
@@ -193,6 +190,9 @@ pub struct State {
     /// The page entered (`true`) or left its fullscreen (the Fullscreen API)
     /// since the view last looked.
     pub fullscreen_request: Option<bool>,
+    /// The tab was opened for what turned out to be a download, and shows
+    /// nothing: it closes, as in Chrome.
+    pub close_request: bool,
 }
 
 impl State {
@@ -492,7 +492,7 @@ wrap_display_handler! {
             browser: Option<&mut Browser>,
             icon_urls: Option<&mut CefStringList>,
         ) {
-            let Some(url) = icon_urls.and_then(|list| first_string(list)) else {
+            let Some(url) = icon_urls.and_then(first_string) else {
                 return;
             };
             let announced = url.clone();
@@ -709,6 +709,85 @@ wrap_request_handler! {
     }
 }
 
+wrap_download_handler! {
+    struct DownloadHandlerImpl {
+        handlers: Handlers,
+    }
+
+    impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            1
+        }
+
+        fn on_before_download(
+            &self,
+            browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> ::std::os::raw::c_int {
+            let (Some(item), Some(callback)) = (download_item, callback) else {
+                return 0;
+            };
+            let url = CefString::from(&item.url()).to_string();
+            let name = suggested_name.map(CefString::to_string).unwrap_or_default();
+            let browser_id = browser.as_deref().map(|browser| browser.identifier());
+            let path = crate::downloads::lock().start(item.id(), browser_id, &url, &name);
+            // Saved there without asking.
+            callback.cont(Some(&path.to_string_lossy().as_ref().into()), 0);
+            if browser.is_some_and(|browser| browser.has_document() == 0) {
+                self.handlers.send(|state| state.close_request = true);
+            }
+            1
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            callback: Option<&mut DownloadItemCallback>,
+        ) {
+            if let Some(item) = download_item {
+                crate::downloads::updated(item, callback.as_deref());
+            }
+        }
+    }
+}
+
+wrap_permission_handler! {
+    struct PermissionHandlerImpl;
+
+    impl PermissionHandler {
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            _requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> ::std::os::raw::c_int {
+            // A page downloading another file with no input since its last
+            // download: Chromium asks first, and with nothing to show the
+            // question, the download would wait for good. Allowed, as in
+            // Firefox. Other prompts get CEF's default.
+            let multiple_downloads =
+                sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_MULTIPLE_DOWNLOADS as u32;
+            if requested_permissions == multiple_downloads
+                && let Some(callback) = callback
+            {
+                callback.cont(PermissionRequestResult::ACCEPT);
+                return 1;
+            }
+            0
+        }
+    }
+}
+
 wrap_client! {
     struct ClientImpl {
         render: RenderHandler,
@@ -717,6 +796,7 @@ wrap_client! {
         life_span: LifeSpanHandler,
         context_menu: ContextMenuHandler,
         request: RequestHandler,
+        download: DownloadHandler,
     }
 
     impl Client {
@@ -742,6 +822,15 @@ wrap_client! {
 
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(self.request.clone())
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(self.download.clone())
+        }
+
+        // Holds nothing, so made as asked for.
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(PermissionHandlerImpl::new())
         }
     }
 }
@@ -781,7 +870,8 @@ pub fn create_browser(
             LoadHandlerImpl::new(handlers.clone()),
             LifeSpanHandlerImpl::new(handlers.clone()),
             ContextMenuHandlerImpl::new(handlers.clone()),
-            RequestHandlerImpl::new(handlers),
+            RequestHandlerImpl::new(handlers.clone()),
+            DownloadHandlerImpl::new(handlers),
         );
         // Checks requests against the ad blocker's lists.
         let mut context = crate::adblock::request_context();

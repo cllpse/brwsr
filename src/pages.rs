@@ -1,19 +1,26 @@
-//! The browser's own pages, at brwsr://history and brwsr://bookmarks:
-//! tables of what `library.rs` keeps, whose rows can be selected (several
-//! at once), opened and deleted.
+//! The browser's own pages: brwsr://history and brwsr://bookmarks, tables
+//! of what `library.rs` keeps; brwsr://downloads (`downloads.rs`); and
+//! brwsr://settings (`settings.rs`). Rows can be selected, several at once,
+//! and acted on.
 //!
-//! A page deletes rows by posting to its own `delete` address, with the
-//! URLs as `url` parameters; only the page itself may (the request must
+//! A page acts by posting to its own addresses (`delete`, `set`, ...), with
+//! the rows' keys as parameters; only the page itself may (the request must
 //! come from a frame showing it). Rows open with `window.open`, which the
 //! browser turns into tabs.
 
-use crate::library::{self, Library};
+use crate::{
+    downloads::{self, Download, Downloads, Status},
+    library::{self, Library},
+    settings::{self, Button, Settings, Toggle},
+};
 use cef::{wrapper::stream_resource_handler::StreamResourceHandler, *};
-use std::{fmt::Write as _, sync::Mutex};
+use std::{borrow::Cow, fmt::Write as _, sync::Mutex};
 
 pub const SCHEME: &str = "brwsr";
 pub const HISTORY_URL: &str = "brwsr://history/";
 pub const BOOKMARKS_URL: &str = "brwsr://bookmarks/";
+pub const DOWNLOADS_URL: &str = "brwsr://downloads/";
+pub const SETTINGS_URL: &str = "brwsr://settings/";
 
 /// The pages' font: the toolbar's family and text size.
 static FONT: Mutex<Option<(String, f32)>> = Mutex::new(None);
@@ -68,31 +75,72 @@ wrap_scheme_handler_factory! {
             let method = CefString::from(&request.method()).to_string();
             let from = frame.map(|frame| CefString::from(&frame.url()).to_string());
             let page = url.host_str().unwrap_or_default().to_string();
-            let body = match (page.as_str(), url.path()) {
-                ("history", "/") => history_page(&library::lock()),
-                ("bookmarks", "/") => bookmarks_page(&library::lock()),
-                ("history" | "bookmarks", "/delete")
-                    if method == "POST"
-                        && from.as_ref().is_some_and(|from| from.starts_with(&format!("{SCHEME}://{page}/"))) =>
-                {
-                    let urls: Vec<String> = url
-                        .query_pairs()
-                        .filter(|(key, _)| key == "url")
-                        .map(|(_, value)| value.into_owned())
-                        .collect();
-                    let mut library = library::lock();
-                    if page == "history" {
-                        library.remove_history(&urls);
-                    } else {
-                        library.remove_bookmarks(&urls);
-                    }
-                    "ok".to_string()
+            // Only the page itself may act, or read the downloads' progress.
+            let own = from.is_some_and(|from| from.starts_with(&format!("{SCHEME}://{page}/")));
+            let post = method == "POST" && own;
+            let values = |name: &str| -> Vec<String> {
+                url.query_pairs()
+                    .filter(|(key, _)| key == name)
+                    .map(|(_, value)| value.into_owned())
+                    .collect()
+            };
+            let ids = || -> Vec<u64> { values("id").iter().filter_map(|id| id.parse().ok()).collect() };
+            let (mime, body) = match (page.as_str(), url.path()) {
+                ("history", "/") => ("text/html", history_page(&library::lock())),
+                ("bookmarks", "/") => ("text/html", bookmarks_page(&library::lock())),
+                ("downloads", "/") => ("text/html", downloads_page(&downloads::lock())),
+                ("settings", "/") => ("text/html", settings_page(&settings::lock())),
+                ("history", "/delete") if post => {
+                    library::lock().remove_history(&values("url"));
+                    ("text/plain", "ok".into())
                 }
-                _ => page_html("Not found", r#"<p class="empty">There's no such page.</p>"#, None),
+                ("bookmarks", "/delete") if post => {
+                    library::lock().remove_bookmarks(&values("url"));
+                    ("text/plain", "ok".into())
+                }
+                ("downloads", "/progress") if own => ("application/json", progress(&downloads::lock())),
+                ("downloads", "/open" | "/show" | "/cancel" | "/remove" | "/clear") if post => {
+                    let mut list = downloads::lock();
+                    let ids = ids();
+                    let files = || {
+                        ids.iter()
+                            .filter_map(|&id| list.get(id))
+                            .filter(|download| download.status == Status::Done)
+                            .map(|download| download.path.clone())
+                            .collect::<Vec<_>>()
+                    };
+                    match url.path() {
+                        "/open" => files().iter().for_each(|path| downloads::open(path)),
+                        "/show" => {
+                            let mut files = files();
+                            files.dedup_by(|a, b| a.parent() == b.parent());
+                            files.iter().for_each(|path| downloads::show(path));
+                        }
+                        "/cancel" => list.cancel(&ids),
+                        "/remove" => list.remove(&ids),
+                        _ => list.clear(),
+                    }
+                    ("text/plain", "ok".into())
+                }
+                ("settings", "/set") if post => {
+                    let mut settings = settings::lock();
+                    for (shown, name) in [(true, "show"), (false, "hide")] {
+                        for button in values(name).iter().filter_map(|key| Button::from_key(key)) {
+                            settings.set_shown(button, shown);
+                        }
+                    }
+                    for (on, name) in [(true, "on"), (false, "off")] {
+                        for toggle in values(name).iter().filter_map(|key| Toggle::from_key(key)) {
+                            settings.set(toggle, on);
+                        }
+                    }
+                    ("text/plain", "ok".into())
+                }
+                _ => ("text/html", page_html("Not found", r#"<p class="empty">There's no such page.</p>"#, None)),
             };
             let mut bytes = body.into_bytes();
             let stream = stream_reader_create_for_data(bytes.as_mut_ptr(), bytes.len())?;
-            Some(StreamResourceHandler::new_with_stream("text/html".into(), stream))
+            Some(StreamResourceHandler::new_with_stream(mime.into(), stream))
         }
     }
 }
@@ -118,6 +166,39 @@ const BOOKMARK_COLUMNS: &[Column] = &[
     ("Visits", true),
 ];
 
+const DOWNLOAD_COLUMNS: &[Column] = &[
+    ("Name", false),
+    ("Status", false),
+    ("Size", true),
+    ("Address", false),
+    ("Started", false),
+];
+
+const SETTINGS_COLUMNS: &[Column] = &[("Button", false), ("Where", false), ("Does", false)];
+
+/// A row: its key (what the page posts for it), its checkbox, and cells.
+struct Row<'a> {
+    key: Cow<'a, str>,
+    /// Classes for the page's script.
+    class: &'static str,
+    checked: bool,
+    /// A checkbox that can't be changed.
+    fixed: bool,
+    cells: Vec<Cell<'a>>,
+}
+
+impl<'a> Row<'a> {
+    fn new(key: impl Into<Cow<'a, str>>, cells: Vec<Cell<'a>>) -> Self {
+        Self {
+            key: key.into(),
+            class: "",
+            checked: false,
+            fixed: false,
+            cells,
+        }
+    }
+}
+
 /// A cell's content.
 enum Cell<'a> {
     /// The page's title, linking to it.
@@ -127,6 +208,10 @@ enum Cell<'a> {
     /// A time, in milliseconds since the Unix epoch, shown in the reader's
     /// locale by the page's script.
     Time(Option<u64>),
+    /// Text the page's script updates, found by its name.
+    Field(&'static str, String),
+    /// A downloaded file's name, opening it where it can be.
+    File(String, bool),
 }
 
 fn history_page(library: &Library) -> String {
@@ -135,7 +220,7 @@ fn history_page(library: &Library) -> String {
         .iter()
         .rev()
         .map(|entry| {
-            (
+            Row::new(
                 entry.url.as_str(),
                 vec![
                     Cell::Title(&entry.title, &entry.url),
@@ -149,7 +234,7 @@ fn history_page(library: &Library) -> String {
         })
         .collect();
     let table = table(HISTORY_COLUMNS, &rows, "No history yet.");
-    page_html("History", &table, Some(ACTIONS))
+    page_html("History", &table, Some((LIBRARY_BUTTONS, LIBRARY_ACTIONS)))
 }
 
 fn bookmarks_page(library: &Library) -> String {
@@ -159,7 +244,7 @@ fn bookmarks_page(library: &Library) -> String {
         .rev()
         .map(|bookmark| {
             let visited = library.visited(&bookmark.url);
-            (
+            Row::new(
                 bookmark.url.as_str(),
                 vec![
                     Cell::Title(&bookmark.title, &bookmark.url),
@@ -173,7 +258,164 @@ fn bookmarks_page(library: &Library) -> String {
         })
         .collect();
     let table = table(BOOKMARK_COLUMNS, &rows, "No bookmarks yet.");
-    page_html("Bookmarks", &table, Some(ACTIONS))
+    page_html("Bookmarks", &table, Some((LIBRARY_BUTTONS, LIBRARY_ACTIONS)))
+}
+
+/// The newest first. Rows are classed `going` while they download.
+fn downloads_page(downloads: &Downloads) -> String {
+    let rows: Vec<_> = downloads
+        .list
+        .iter()
+        .rev()
+        .map(|download| {
+            let (status, size) = describe(download);
+            Row {
+                class: if download.status == Status::Going { "going" } else { "" },
+                ..Row::new(
+                    download.id.to_string(),
+                    vec![
+                        Cell::File(download.name(), can_open(download)),
+                        Cell::Field("status", status),
+                        Cell::Field("size", size),
+                        Cell::Text(&download.url),
+                        Cell::Time(Some(download.started)),
+                    ],
+                )
+            }
+        })
+        .collect();
+    let table = table(DOWNLOAD_COLUMNS, &rows, "No downloads.");
+    page_html("Downloads", &table, Some((DOWNLOAD_BUTTONS, DOWNLOAD_ACTIONS)))
+}
+
+fn can_open(download: &Download) -> bool {
+    download.status == Status::Done && download.path.exists()
+}
+
+/// A download's status and size, as the page shows them.
+fn describe(download: &Download) -> (String, String) {
+    let status = match download.status {
+        Status::Going => match download.total {
+            Some(total) => format!("Downloading, {}%", download.received * 100 / total.max(1)),
+            None => "Downloading".into(),
+        },
+        Status::Done if !download.path.exists() => "Moved or deleted".into(),
+        Status::Done => "Done".into(),
+        Status::Cancelled => "Cancelled".into(),
+        Status::Failed => "Failed".into(),
+    };
+    let size = match (download.status, download.total) {
+        (Status::Done, total) => bytes(total.unwrap_or(download.received)),
+        (_, Some(total)) => format!("{} of {}", bytes(download.received), bytes(total)),
+        (_, None) if download.received > 0 => bytes(download.received),
+        (_, None) => String::new(),
+    };
+    (status, size)
+}
+
+/// The downloads' status and size for the page to update, as JSON:
+/// `[{"id": "3", "going": true, "status": "...", "size": "..."}]`, the
+/// newest first.
+fn progress(downloads: &Downloads) -> String {
+    let list: Vec<_> = downloads
+        .list
+        .iter()
+        .rev()
+        .map(|download| {
+            let (status, size) = describe(download);
+            serde_json::json!({
+                "id": download.id.to_string(),
+                "going": download.status == Status::Going,
+                "status": status,
+                "size": size,
+            })
+        })
+        .collect();
+    serde_json::Value::from(list).to_string()
+}
+
+/// `n` bytes, in decimal units as GNOME's Files shows them.
+fn bytes(n: u64) -> String {
+    const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
+    if n < 1000 {
+        return format!("{n} bytes");
+    }
+    let mut value = n as f64 / 1000.;
+    let mut unit = 0;
+    while value >= 999.95 && unit < UNITS.len() - 1 {
+        value /= 1000.;
+        unit += 1;
+    }
+    if value < 10. {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
+/// The toolbar's buttons, checked where shown, and the settings button,
+/// which always shows.
+fn settings_page(settings: &Settings) -> String {
+    let row = |button: Option<Button>, name, place, does| Row {
+        checked: button.is_none_or(|button| settings.shown(button)),
+        fixed: button.is_none(),
+        ..Row::new(
+            button.map_or("settings", Button::key),
+            vec![Cell::Text(name), Cell::Text(place), Cell::Text(does)],
+        )
+    };
+    let rows: Vec<_> = Button::ALL
+        .into_iter()
+        .map(|button| {
+            let (name, place, does) = describe_button(button);
+            row(Some(button), name, place, does)
+        })
+        .chain([row(None, "Settings", "Right", "Opens this page. Always shown.")])
+        .collect();
+    let content = format!(
+        r#"<h2>Toolbar</h2>{}<h2>Toolbar buttons</h2>{}"#,
+        toggles(settings),
+        table(SETTINGS_COLUMNS, &rows, "")
+    );
+    page_html("Settings", &content, Some((SETTINGS_BUTTONS, SETTINGS_ACTIONS)))
+}
+
+/// The settings other than buttons, a row each, checked where on. Rows are
+/// classed `toggle`, apart from the buttons' selection.
+fn toggles(settings: &Settings) -> String {
+    let mut html = String::from(
+        r#"<table><thead><tr><th class="pick"></th><th>Setting</th><th>Does</th></tr></thead><tbody>"#,
+    );
+    for toggle in Toggle::ALL {
+        let (name, does) = match toggle {
+            Toggle::ToolbarAtBottom => ("At the bottom", "Puts the toolbar under the page instead of above it."),
+        };
+        let _ = write!(
+            html,
+            r#"<tr data-key="{}" class="toggle"><td class="pick"><input type="checkbox" aria-label="On"{}></td><td>{}</td><td>{}</td></tr>"#,
+            toggle.key(),
+            if settings.is_on(toggle) { " checked" } else { "" },
+            escape(name),
+            escape(does),
+        );
+    }
+    html.push_str("</tbody></table>");
+    html
+}
+
+/// A button's name, where it is, and what it does, for the settings page.
+fn describe_button(button: Button) -> (&'static str, &'static str, &'static str) {
+    match button {
+        Button::Back => ("Back", "Left", "Goes back a page."),
+        Button::Forward => ("Forward", "Left", "Goes forward a page."),
+        Button::Reload => ("Reload", "Left", "Reloads the page, or stops it loading."),
+        Button::CloseTab => ("Close tab", "Tabs", "Closes a tab. Shows on the tab under the pointer."),
+        Button::BookmarkTab => ("Bookmark", "Active tab", "Bookmarks the page. Shows on the active tab under the pointer."),
+        Button::NewTab => ("New tab", "Right", "Opens a new tab."),
+        Button::Downloads => ("Downloads", "Right", "Opens Downloads. Shows while the list has downloads in it."),
+        Button::Bookmarks => ("Bookmarks", "Right", "Opens Bookmarks."),
+        Button::History => ("History", "Right", "Opens History."),
+    }
 }
 
 /// The host of `url`, without a leading "www.".
@@ -183,22 +425,25 @@ fn site(url: &str) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
-fn table(columns: &[Column], rows: &[(&str, Vec<Cell>)], empty: &str) -> String {
+fn table(columns: &[Column], rows: &[Row], empty: &str) -> String {
     let mut html = String::from(
-        r#"<table><thead><tr><th class="pick"><input type="checkbox" id="all" aria-label="Select all"></th>"#,
+        r#"<table><thead><tr><th class="pick"><input type="checkbox" id="all" aria-label="All"></th>"#,
     );
     for (heading, number) in columns {
         let class = if *number { r#" class="number""# } else { "" };
         let _ = write!(html, "<th{class}>{}</th>", escape(heading));
     }
     html.push_str("</tr></thead><tbody>");
-    for (url, cells) in rows {
+    for row in rows {
+        let class = if row.fixed { "fixed" } else { row.class };
         let _ = write!(
             html,
-            r#"<tr data-url="{}"><td class="pick"><input type="checkbox" aria-label="Select"></td>"#,
-            escape(url)
+            r#"<tr data-key="{}" class="{class}"><td class="pick"><input type="checkbox" aria-label="Select"{}{}></td>"#,
+            escape(&row.key),
+            if row.checked { " checked" } else { "" },
+            if row.fixed { " disabled" } else { "" },
         );
-        for cell in cells {
+        for (cell, (_, number)) in row.cells.iter().zip(columns) {
             match cell {
                 Cell::Title(title, url) => {
                     let title = if title.is_empty() { url } else { title };
@@ -219,6 +464,16 @@ fn table(columns: &[Column], rows: &[(&str, Vec<Cell>)], empty: &str) -> String 
                     let _ = write!(html, r#"<td data-ms="{ms}"></td>"#);
                 }
                 Cell::Time(None) => html.push_str("<td></td>"),
+                Cell::Field(name, text) => {
+                    let class = if *number { "number" } else { "text" };
+                    let _ = write!(html, r#"<td class="{class}" data-field="{name}">{}</td>"#, escape(text));
+                }
+                Cell::File(name, true) => {
+                    let _ = write!(html, r#"<td class="text"><a href="" class="file">{}</a></td>"#, escape(name));
+                }
+                Cell::File(name, false) => {
+                    let _ = write!(html, r#"<td class="text">{}</td>"#, escape(name));
+                }
             }
         }
         html.push_str("</tr>");
@@ -230,14 +485,14 @@ fn table(columns: &[Column], rows: &[(&str, Vec<Cell>)], empty: &str) -> String 
     html
 }
 
-/// A page titled `title`, with `content`. A table's page has `actions`, its
-/// script, and the buttons it uses.
-fn page_html(title: &str, content: &str, actions: Option<&str>) -> String {
+/// A page titled `title`, with `content`. A table's page has `actions`:
+/// the buttons in its header, and its script, which runs after `SELECTION`.
+fn page_html(title: &str, content: &str, actions: Option<(&str, &str)>) -> String {
     let title = escape(title);
     let font = font_css();
     let (buttons, script) = match actions {
-        Some(script) => (BUTTONS, script),
-        None => ("", ""),
+        Some((buttons, script)) => (buttons, [SELECTION, script].concat()),
+        None => ("", String::new()),
     };
     format!(
         r#"<!doctype html>
@@ -256,6 +511,7 @@ const STYLE: &str = r#"
 body { margin: 0; }
 header { display: flex; align-items: center; gap: 8px; padding: 16px; }
 h1 { font-size: 1.4em; font-weight: 600; margin: 0 auto 0 0; }
+h2 { font-size: 1em; font-weight: 600; margin: 8px 16px; }
 #count { opacity: 0.7; margin-right: 8px; }
 button, input { font: inherit; }
 button { padding: 4px 12px; }
@@ -268,53 +524,75 @@ td.text { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; }
 tbody tr { cursor: default; }
 tbody tr:hover { background: #8881; }
 tbody tr.selected { background: #3d7eff2e; }
+tbody tr.fixed { opacity: 0.7; }
 a { color: inherit; }
 .empty { padding: 0 16px; opacity: 0.7; }
 "#;
 
-const BUTTONS: &str = r#"<span id="count"></span><button id="open" disabled>Open</button><button id="delete" disabled>Delete</button>"#;
-
-/// Selecting rows (click, Shift+click for a range, or the checkboxes), and
-/// opening or deleting the selected ones (the buttons, Enter, Delete).
-const ACTIONS: &str = r#"
-const rows = [...document.querySelectorAll('tbody tr')];
+/// Checking rows (click, Shift+click for a range, or the checkboxes; a
+/// `fixed` row's can't be changed). The page's own script follows and
+/// defines `changed(n)`, called with the number checked; `picked(rows)`,
+/// called with the rows the reader just checked or unchecked; and `KEY`,
+/// the parameter `post(action, keys)` names each row's key with.
+const SELECTION: &str = r#"
+const rows = [...document.querySelectorAll('tbody tr:not(.fixed):not(.toggle)')];
 const boxes = rows.map(row => row.querySelector('input'));
 const all = document.getElementById('all');
 const count = document.getElementById('count');
-const open = document.getElementById('open');
-const remove = document.getElementById('delete');
 let anchor = null;
 for (const cell of document.querySelectorAll('[data-ms]')) {
   cell.textContent = new Date(Number(cell.dataset.ms)).toLocaleString();
 }
-const selected = () => rows.filter((row, i) => boxes[i].checked).map(row => row.dataset.url);
+const checked = () => rows.filter((row, i) => boxes[i].checked);
+const keys = list => list.map(row => row.dataset.key);
+const post = (action, keys) =>
+  fetch(action + '?' + new URLSearchParams(keys.map(key => [KEY, key])), { method: 'POST' });
 function update() {
-  const n = selected().length;
-  rows.forEach((row, i) => row.classList.toggle('selected', boxes[i].checked));
+  const n = checked().length;
   all.checked = n > 0 && n === rows.length;
   all.indeterminate = n > 0 && n < rows.length;
   all.disabled = rows.length === 0;
-  count.textContent = n ? `${n} of ${rows.length} selected` : `${rows.length} in all`;
-  open.disabled = remove.disabled = n === 0;
+  changed(n);
 }
 rows.forEach((row, i) => {
   row.addEventListener('mousedown', event => { if (event.shiftKey) event.preventDefault(); });
   row.addEventListener('click', event => {
     if (event.target.closest('a')) return;
     if (event.target !== boxes[i]) boxes[i].checked = !boxes[i].checked;
+    const touched = [i];
     if (event.shiftKey && anchor !== null) {
       const [from, to] = anchor < i ? [anchor, i] : [i, anchor];
-      for (let j = from; j <= to; j++) boxes[j].checked = boxes[i].checked;
+      for (let j = from; j <= to; j++) { boxes[j].checked = boxes[i].checked; touched.push(j); }
     }
     anchor = i;
     update();
+    picked(touched.map(j => rows[j]));
   });
 });
-all.addEventListener('change', () => { boxes.forEach(box => box.checked = all.checked); update(); });
-open.addEventListener('click', () => selected().forEach(url => window.open(url, '_blank')));
+all.addEventListener('change', () => {
+  boxes.forEach(box => box.checked = all.checked);
+  update();
+  picked(rows);
+});
+"#;
+
+/// History's and bookmarks' buttons.
+const LIBRARY_BUTTONS: &str = r#"<span id="count"></span><button id="open" disabled>Open</button><button id="delete" disabled>Delete</button>"#;
+
+/// Opening or deleting the selected rows (the buttons, Enter, Delete).
+const LIBRARY_ACTIONS: &str = r#"
+const KEY = 'url';
+const open = document.getElementById('open');
+const remove = document.getElementById('delete');
+function changed(n) {
+  rows.forEach((row, i) => row.classList.toggle('selected', boxes[i].checked));
+  count.textContent = n ? `${n} of ${rows.length} selected` : `${rows.length} in all`;
+  open.disabled = remove.disabled = n === 0;
+}
+function picked() {}
+open.addEventListener('click', () => keys(checked()).forEach(url => window.open(url, '_blank')));
 remove.addEventListener('click', async () => {
-  const query = new URLSearchParams(selected().map(url => ['url', url]));
-  await fetch('delete?' + query, { method: 'POST' });
+  await post('delete', keys(checked()));
   location.reload();
 });
 document.addEventListener('keydown', event => {
@@ -322,6 +600,85 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Delete' && !remove.disabled) remove.click();
   if (event.key === 'Enter' && !open.disabled) open.click();
 });
+update();
+"#;
+
+const DOWNLOAD_BUTTONS: &str = r#"<span id="count"></span><button id="open" disabled>Open</button><button id="show" disabled>Show in folder</button><button id="cancel" disabled>Cancel</button><button id="remove" disabled>Remove</button><button id="clear" disabled>Clear</button>"#;
+
+/// Opening the selected downloads' files or their folder, cancelling them,
+/// removing them from the list, or clearing it (but for those going). The
+/// page follows their progress, and reloads when one starts or ends.
+const DOWNLOAD_ACTIONS: &str = r#"
+const KEY = 'id';
+const button = id => document.getElementById(id);
+const [open, show, cancel, remove, clear] = ['open', 'show', 'cancel', 'remove', 'clear'].map(button);
+const going = row => row.classList.contains('going');
+const done = row => row.querySelector('a.file') !== null;
+function changed(n) {
+  const list = checked();
+  rows.forEach((row, i) => row.classList.toggle('selected', boxes[i].checked));
+  count.textContent = n ? `${n} of ${rows.length} selected` : `${rows.length} in all`;
+  open.disabled = show.disabled = !list.some(done);
+  cancel.disabled = !list.some(going);
+  remove.disabled = n === 0;
+  clear.disabled = !rows.some(row => !going(row));
+}
+function picked() {}
+const act = (action, reload) => async () => {
+  await post(action, keys(checked()));
+  if (reload) location.reload();
+};
+open.addEventListener('click', act('open', false));
+show.addEventListener('click', act('show', false));
+cancel.addEventListener('click', act('cancel', false));
+remove.addEventListener('click', act('remove', true));
+clear.addEventListener('click', act('clear', true));
+for (const link of document.querySelectorAll('a.file')) {
+  link.addEventListener('click', event => {
+    event.preventDefault();
+    post('open', [link.closest('tr').dataset.key]);
+  });
+}
+document.addEventListener('keydown', event => {
+  if (event.key === 'Delete' && !remove.disabled) remove.click();
+  if (event.key === 'Enter' && !open.disabled) open.click();
+});
+async function follow() {
+  try {
+    const list = await (await fetch('progress')).json();
+    const same = list.length === rows.length
+      && list.every((item, i) => item.id === rows[i].dataset.key && item.going === going(rows[i]));
+    if (!same) return location.reload();
+    list.forEach((item, i) => {
+      rows[i].querySelector('[data-field=status]').textContent = item.status;
+      rows[i].querySelector('[data-field=size]').textContent = item.size;
+    });
+  } catch {}
+  setTimeout(follow, 1000);
+}
+update();
+setTimeout(follow, 1000);
+"#;
+
+const SETTINGS_BUTTONS: &str = r#"<span id="count"></span>"#;
+
+/// A button's checkbox shows or hides it, and a setting's turns it on or
+/// off, at once.
+const SETTINGS_ACTIONS: &str = r#"
+const KEY = 'key';
+function changed(n) {
+  count.textContent = `${n + 1} of ${rows.length + 1} buttons shown`;
+}
+const set = (list, on, off) => fetch('set?' + new URLSearchParams(
+  list.map(row => [row.querySelector('input').checked ? on : off, row.dataset.key])), { method: 'POST' });
+function picked(list) { set(list, 'show', 'hide'); }
+for (const row of document.querySelectorAll('tr.toggle')) {
+  const box = row.querySelector('input');
+  row.addEventListener('click', event => {
+    if (event.target !== box) box.checked = !box.checked;
+    set([row], 'on', 'off');
+  });
+}
 update();
 "#;
 

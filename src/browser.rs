@@ -13,8 +13,10 @@
 //! page's frames (up to the display's refresh rate) don't rebuild it.
 
 use crate::{
+    downloads,
     fades::Fades,
     library, pages,
+    settings::{self, Button, Toggle},
     theme::Look,
     toolbar::{self, Icon, icon, icon_button, pill},
     menu::ContextMenu,
@@ -128,25 +130,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f11", ToggleFullscreen, None),
         KeyBinding::new("ctrl-0", ResetZoom, None),
     ]);
-    // `BRWSR_DEBUG_KEYS=1`: prints the shortcuts the window receives, as
-    // they arrive, and what they did. Only keys with Ctrl, Alt or Super, so
-    // typed text (passwords) is never printed.
-    if std::env::var_os("BRWSR_DEBUG_KEYS").is_some() {
-        cx.observe_keystrokes(|event, _, _| {
-            let keystroke = &event.keystroke;
-            let modifiers = &keystroke.modifiers;
-            if modifiers.control || modifiers.alt || modifiers.platform {
-                eprintln!(
-                    "keys: key {:?}, char {:?}, {:?} -> {}",
-                    keystroke.key,
-                    keystroke.key_char,
-                    modifiers,
-                    event.action.as_ref().map_or("no action", |action| action.name()),
-                );
-            }
-        })
-        .detach();
-    }
+    toolbar::watch(cx);
 }
 
 /// A page's fullscreen, while it lasts.
@@ -229,8 +213,12 @@ impl Render for BrowserWindow {
             .context_menu
             .as_ref()
             .map(|shown| (shown.position, shown.menu.clone()));
+        let at_bottom = settings::lock().is_on(Toggle::ToolbarAtBottom);
         v_flex()
             .size_full()
+            // The toolbar under the page instead of above it. The page's
+            // subsurface and corners follow its bounds.
+            .when(at_bottom, |this| this.flex_col_reverse())
             .on_action(forward::<NewTab>(browser, |b, window, cx| {
                 b.open_tab(None, window, cx)
             }))
@@ -314,6 +302,10 @@ pub struct Browser {
     editing: bool,
     /// Closed tabs' places and pages, the last closed last, to reopen.
     closed: Vec<(usize, String)>,
+    /// Tabs closed as they turned out to be downloads, kept open out of
+    /// sight until their downloads end: CEF stops reporting on a download
+    /// once its browser closes.
+    parked: Vec<Entity<WebView>>,
     /// Whether the pointer is over the active tab, and over its grab area
     /// (which hides the rest of the tab from the pointer).
     active_hovered: bool,
@@ -386,6 +378,7 @@ impl Browser {
             address_text: String::new(),
             editing: false,
             closed: Vec::new(),
+            parked: Vec::new(),
             active_hovered: false,
             grab_hovered: false,
             hovered_tab: None,
@@ -1229,10 +1222,19 @@ impl Browser {
             .text_size(toolbar::text_size(&look))
             .text_color(look.text)
             .children(rows);
+        // Below the field, or above it with the toolbar at the bottom.
+        let at_bottom = settings::lock().is_on(Toggle::ToolbarAtBottom);
+        let gap = px(2. * TAB_INSET);
+        let (anchor, position) = if at_bottom {
+            (Anchor::BottomLeft, point(tab.left(), tab.top() - gap))
+        } else {
+            (Anchor::TopLeft, point(tab.left(), tab.bottom() + gap))
+        };
         Some(
             deferred(
                 anchored()
-                    .position(point(tab.left(), tab.bottom() + px(2. * TAB_INSET)))
+                    .anchor(anchor)
+                    .position(position)
                     .snap_to_window_with_margin(px(8.))
                     .child(popup),
             )
@@ -1291,6 +1293,18 @@ impl Browser {
                 }
                 cx.notify();
             }
+            // Not the last tab, though: that would close the window.
+            WebViewEvent::Close => {
+                if self.tabs.len() > 1
+                    && let Some(ix) = self.tabs.iter().position(|tab| tab.view.as_ref() == Some(view))
+                {
+                    if let Some(view) = self.tabs[ix].view.take() {
+                        view.update(cx, |view, _| view.set_hidden(true));
+                        self.parked.push(view);
+                    }
+                    self.close_tab(ix, window, cx);
+                }
+            }
         }
     }
 
@@ -1323,6 +1337,7 @@ impl Browser {
         &self,
         width: f32,
         controls: f32,
+        shown: Shown,
         look: &Look,
         window: &Window,
         cx: &mut Context<Self>,
@@ -1367,7 +1382,10 @@ impl Browser {
         let title = (!focused)
             .then(|| self.address.read(cx).value().to_string())
             .filter(|title| !title.is_empty());
-        // Shown while the tab is hovered (`controls` is their opacity).
+        // Shown while the tab is hovered (`controls` is their opacity), where
+        // the settings show them.
+        let close_opacity = if shown.close_tab { controls } else { 0. };
+        let bookmark_opacity = if shown.bookmark_tab { controls } else { 0. };
         let close = div()
             .id("close-active-tab")
             .group("close-active-tab")
@@ -1376,7 +1394,7 @@ impl Browser {
             .flex()
             .items_center()
             .justify_center()
-            .opacity(controls)
+            .opacity(close_opacity)
             .cursor_pointer()
             .child(
                 icon(Icon::Close, toolbar::TAB_ICON)
@@ -1489,9 +1507,9 @@ impl Browser {
                             .child(
                                 self.tab_icon(ix, cx)
                                     .render(&TitleColor::plain(text))
-                                    .opacity(1. - controls),
+                                    .opacity(1. - close_opacity),
                             )
-                            .when(controls > 0., |this| this.child(close)),
+                            .when(close_opacity > 0., |this| this.child(close)),
                     )
                     .child(
                         div()
@@ -1525,13 +1543,13 @@ impl Browser {
             // the tab and rounded like its end, solid from a quarter of the
             // way in, so the text fades out underneath. Its icon is as far
             // from the tab's end as the favicon from its start.
-            .when(controls > 0., |this| {
+            .when(bookmark_opacity > 0., |this| {
                 this.child(
                     div()
                         .absolute()
                         .top_0()
                         .right_0()
-                        .opacity(controls)
+                        .opacity(bookmark_opacity)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1875,6 +1893,12 @@ fn tab_gap(
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
+        // A download ending redraws the windows (see `toolbar::changed`).
+        if !self.parked.is_empty() {
+            let downloads = downloads::lock();
+            self.parked
+                .retain(|view| view.read(cx).browser_id().is_some_and(|id| downloads.going_in(id)));
+        }
         for tab in &self.tabs {
             let Some(view) = &tab.view else { continue };
             let view = view.read(cx);
@@ -1893,11 +1917,14 @@ impl Render for Browser {
                 (view.can_go_back(), view.can_go_forward(), view.is_loading())
             })
             .unwrap_or_default();
+        let shown = Shown::read();
+        let (left, right) = (shown.left(), shown.right());
         // Inactive tabs share what the active tab leaves of the middle pill.
         let middle = window.viewport_size().width / px(1.)
             - 2. * TOOLBAR_PADDING
-            - 2. * toolbar::BUTTON_PILL_WIDTH
-            - 2. * PILL_GAP
+            - toolbar::pill_width(left)
+            - toolbar::pill_width(right)
+            - if left > 0 { 2. * PILL_GAP } else { PILL_GAP }
             - 2. * TAB_INSET;
         let now = Instant::now();
         self.tab_target = tab_widths::target(middle, self.tabs.len(), TAB_GAP);
@@ -1920,10 +1947,10 @@ impl Render for Browser {
             tabs.push(if ix == self.active {
                 let hovered = self.active_hovered || self.grab_hovered;
                 let controls = self.fades.opacity(id | ACTIVE_CONTROLS, hovered, now);
-                self.render_active_tab(width, controls, &look, window, cx)
+                self.render_active_tab(width, controls, shown, &look, window, cx)
             } else {
                 // Narrow tabs have no close button.
-                let hovered = self.hovered_tab == Some(ix) && width >= tab_widths::TITLED_MIN;
+                let hovered = shown.close_tab && self.hovered_tab == Some(ix) && width >= tab_widths::TITLED_MIN;
                 let close = self.fades.opacity(id, hovered, now);
                 self.render_tab(ix, width, close, &look, cx)
             });
@@ -1945,38 +1972,47 @@ impl Render for Browser {
             .bg(look.bar)
             .font_family(look.font_family.clone())
             .text_size(toolbar::text_size(&look))
-            .child(
-                pill(&look)
-                    .px(px(toolbar::PILL_PADDING))
-                    .gap(px(toolbar::PILL_PADDING))
-                    .child(
-                        icon_button("back", Icon::Back, can_go_back, &look)
-                            .when(can_go_back, |this| {
-                                this.on_click(cx.listener(|this, _, _, cx| {
-                                    this.with_active_view(cx, WebView::go_back)
-                                }))
-                            }),
-                    )
-                    .child(
-                        icon_button("forward", Icon::Forward, can_go_forward, &look)
-                            .when(can_go_forward, |this| {
-                                this.on_click(cx.listener(|this, _, _, cx| {
-                                    this.with_active_view(cx, WebView::go_forward)
-                                }))
-                            }),
-                    )
-                    .child(if loading {
-                        icon_button("stop", Icon::Stop, true, &look)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.with_active_view(cx, WebView::stop)
-                            }))
-                    } else {
-                        icon_button("reload", Icon::Reload, self.active_view().is_some(), &look)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.with_active_view(cx, WebView::reload)
-                            }))
-                    }),
-            )
+            .when(left > 0, |this| {
+                this.child(
+                    pill(&look)
+                        .px(px(toolbar::PILL_PADDING))
+                        .gap(px(toolbar::PILL_PADDING))
+                        .when(shown.back, |this| {
+                            this.child(icon_button("back", Icon::Back, can_go_back, &look).when(
+                                can_go_back,
+                                |this| {
+                                    this.on_click(cx.listener(|this, _, _, cx| {
+                                        this.with_active_view(cx, WebView::go_back)
+                                    }))
+                                },
+                            ))
+                        })
+                        .when(shown.forward, |this| {
+                            this.child(
+                                icon_button("forward", Icon::Forward, can_go_forward, &look).when(
+                                    can_go_forward,
+                                    |this| {
+                                        this.on_click(cx.listener(|this, _, _, cx| {
+                                            this.with_active_view(cx, WebView::go_forward)
+                                        }))
+                                    },
+                                ),
+                            )
+                        })
+                        .when(shown.reload, |this| {
+                            this.child(if loading {
+                                icon_button("stop", Icon::Stop, true, &look).on_click(cx.listener(
+                                    |this, _, _, cx| this.with_active_view(cx, WebView::stop),
+                                ))
+                            } else {
+                                icon_button("reload", Icon::Reload, self.active_view().is_some(), &look)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.with_active_view(cx, WebView::reload)
+                                    }))
+                            })
+                        }),
+                )
+            })
             .child(
                 pill(&look)
                     .id("tabs")
@@ -1996,25 +2032,86 @@ impl Render for Browser {
                 pill(&look)
                     .px(px(toolbar::PILL_PADDING))
                     .gap(px(toolbar::PILL_PADDING))
-                    .child(
-                        icon_button("new-tab", Icon::NewTab, true, &look)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_tab(None, window, cx)),
-                            ),
-                    )
-                    .child(
-                        icon_button("bookmarks", Icon::Bookmarks, true, &look)
-                            .on_click(cx.listener(|this, _, window, cx| {
+                    .when(shown.new_tab, |this| {
+                        this.child(icon_button("new-tab", Icon::NewTab, true, &look).on_click(
+                            cx.listener(|this, _, window, cx| this.open_tab(None, window, cx)),
+                        ))
+                    })
+                    .when(shown.downloads, |this| {
+                        this.child(icon_button("downloads", Icon::Downloads, true, &look).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.show_page(pages::DOWNLOADS_URL, window, cx)
+                            }),
+                        ))
+                    })
+                    .when(shown.bookmarks, |this| {
+                        this.child(icon_button("bookmarks", Icon::Bookmarks, true, &look).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.show_page(pages::BOOKMARKS_URL, window, cx)
-                            })),
-                    )
-                    .child(
-                        icon_button("history", Icon::History, true, &look)
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            }),
+                        ))
+                    })
+                    .when(shown.history, |this| {
+                        this.child(icon_button("history", Icon::History, true, &look).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.show_page(pages::HISTORY_URL, window, cx)
-                            })),
-                    ),
+                            }),
+                        ))
+                    })
+                    // Always: it's the way to show the others again.
+                    .child(icon_button("settings", Icon::Settings, true, &look).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.show_page(pages::SETTINGS_URL, window, cx)
+                        }),
+                    )),
             )
+    }
+}
+
+/// Which of the toolbar's buttons show (see `settings.rs`), read as the
+/// toolbar draws.
+#[derive(Clone, Copy)]
+struct Shown {
+    back: bool,
+    forward: bool,
+    reload: bool,
+    close_tab: bool,
+    bookmark_tab: bool,
+    new_tab: bool,
+    /// Where shown, and the list has something in it.
+    downloads: bool,
+    bookmarks: bool,
+    history: bool,
+}
+
+impl Shown {
+    fn read() -> Self {
+        let settings = settings::lock();
+        let downloads = downloads::lock();
+        Self {
+            back: settings.shown(Button::Back),
+            forward: settings.shown(Button::Forward),
+            reload: settings.shown(Button::Reload),
+            close_tab: settings.shown(Button::CloseTab),
+            bookmark_tab: settings.shown(Button::BookmarkTab),
+            new_tab: settings.shown(Button::NewTab),
+            downloads: settings.shown(Button::Downloads) && !downloads.is_empty(),
+            bookmarks: settings.shown(Button::Bookmarks),
+            history: settings.shown(Button::History),
+        }
+    }
+
+    /// The buttons in the left pill.
+    fn left(&self) -> usize {
+        [self.back, self.forward, self.reload].into_iter().filter(|&shown| shown).count()
+    }
+
+    /// The buttons in the right pill, settings included.
+    fn right(&self) -> usize {
+        1 + [self.new_tab, self.downloads, self.bookmarks, self.history]
+            .into_iter()
+            .filter(|&shown| shown)
+            .count()
     }
 }
 

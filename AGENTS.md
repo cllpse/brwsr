@@ -1,0 +1,88 @@
+# AGENTS.md
+
+How to work on brwsr: building, where things are, measuring and releasing. `README.md` says what the browser does and, briefly, how.
+
+## Build, run, test
+
+- `./run.sh [--start-fullscreen] [url or search]...` builds a release build and runs it from `target/bundle-release`, beside links to the CEF runtime. `PROFILE=debug ./run.sh` builds a debug build.
+- The first build downloads CEF 158 (about 1.6 GB) into `.cef/` (`CEF_PATH` in `.cargo/config.toml`), outside `target/` so `cargo clean` keeps it.
+- The tests link libcef.so and find it in `target/bundle-release`, where `./run.sh` puts it: `LD_LIBRARY_PATH=target/bundle-release cargo test --release`. They and `cargo clippy --release --all-targets` are clean; keep them so. One ad block test needs the network and is ignored by default (add `adblock -- --ignored --nocapture`).
+- The profile is `~/.local/share/brwsr`: CEF's data, and `history.json`, `bookmarks.json`, `downloads.json` and `settings.json`. For a throwaway one, set `XDG_DATA_HOME`; downloads go to `XDG_DOWNLOAD_DIR` in `$XDG_CONFIG_HOME/user-dirs.dirs` (link `fontconfig` into a throwaway `XDG_CONFIG_HOME` to keep the font).
+- The tree isn't formatted with `cargo fmt` as a whole: match the style around a change, and use rustfmt on new files.
+- Tested only on Omarchy (Hyprland), an AMD Radeon 780M (RADV) and a 4K 165 Hz display. `dmabuf.rs` resolves CEF's implicit buffer layout with amdgpu's tiling info; other GPUs are untested.
+
+## Code map
+
+| Where | What |
+|---|---|
+| `src/main.rs` | Entry point: CEF's subprocesses, start-up, the GPUI app, shutdown. Lists the environment switches. |
+| `src/cef_app.rs` | CEF settings and Chromium switches (ANGLE on EGL, overlay scrollbars, ...), CEF's own UI thread, `on_ui_thread` / `post_to_ui_thread`, shutdown. |
+| `src/client.rs` | One browser's CEF handlers, the `State` GPUI keeps from what they report, the inbox (`start_inbox`), `create_browser`. |
+| `src/webview.rs` | A browser as a GPUI view: input, size, frames, frame rate, warm tabs, page fullscreen, corner reads. |
+| `src/browser.rs` | The window: toolbar layout, tabs, the Smart Search field, actions and key bindings. |
+| `src/subsurface.rs` | Shows frames in a Wayland subsurface; collects `wp_presentation` feedback. |
+| `src/dmabuf.rs` | Imports CEF's dmabufs into GPUI's Vulkan device, without copies. |
+| `src/frame_rate.rs` | The windowless frame rate: the display's, or 30 fps while frames change little. |
+| `src/vsync.rs` | Re-phases Chromium's frame timer against the display's vblanks. |
+| `src/corners.rs` | The page's pixels under Hyprland's corner rounding, and their read-back. |
+| `src/tab_widths.rs`, `src/motion.rs`, `src/fades.rs` | Tab widths and their animation, Hyprland's animation timings, hover fades. |
+| `src/toolbar.rs`, `src/theme.rs`, `src/menu.rs` | Toolbar pieces and icons (`assets/icons`), colors and font from the Omarchy theme, the context menu. |
+| `src/suggest.rs` | Smart Search suggestions and inline completion. |
+| `src/library.rs` | History and bookmarks; reading and saving the profile's JSON files. |
+| `src/settings.rs` | Settings: the toolbar's position, and which of its buttons show. |
+| `src/downloads.rs` | Downloads: the download folder, file names, the list, cancelling, opening files. |
+| `src/pages.rs` | The `brwsr://` pages: history, bookmarks, downloads and settings, and the requests they post. |
+| `src/adblock.rs` | Ad and tracker blocking: lists, the engine, request and cosmetic filtering. |
+| `src/extensions.rs`, `src/extensions/tabs.js` | Proton Pass from the Chrome Web Store, and the shim that opens its tabs as ours. |
+| `src/audio.rs` | Which tabs are audible, through a script in each frame. |
+| `src/keys.rs` | GPUI key and mouse events to CEF's. |
+| `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to draw external textures and report when something covers them; `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
+| `packaging/`, `package.sh` | The release: `.desktop` entry, `install.sh`, license notices. |
+| `bench/` | The benchmarks (see below). |
+
+## Threads
+
+- GPUI's main thread owns the window, the views and each browser's `State` (`client.rs`).
+- CEF runs its own UI thread (`multi_threaded_message_loop`). Handlers run there and never touch `State`: they send closures to the inbox, which GPUI's thread applies in order before `webview::flush_all` lets the views react. Only the view's size and scale and the newest frame are shared directly (`Shared`, behind mutexes), because CEF asks for them and waits.
+- GPUI's thread calls CEF's browser, host and frame methods directly; CEF posts them to its thread. Creating a browser has to happen on CEF's thread (`cef_app::on_ui_thread`). GPUI's thread may wait on CEF's, never the reverse, so nothing deadlocks.
+- A frame comes across as a duplicate of its dmabuf's fd (`dmabuf::PaintedBuffer`). Only a tab's newest frame waits, so a busy GPUI thread skips to the latest.
+- The library, settings and downloads sit behind mutexes: the `brwsr://` pages read and change them on CEF's IO thread, the download handler on CEF's UI thread, and GPUI's thread reads them as it draws. A change the toolbar shows calls `toolbar::changed`, which redraws the windows (`refresh_windows` redraws cached views too). Take the settings lock before the downloads lock where both are needed (`Shown::read` in `browser.rs`).
+
+## Environment switches
+
+| Variable | Effect |
+|---|---|
+| `BRWSR_NO_ADBLOCK=1` | No ad blocking. |
+| `BRWSR_NO_EXTENSIONS=1` | Don't install or load Proton Pass. |
+| `BRWSR_NO_SANDBOX=1` | Chromium's sandbox off, where user namespaces aren't available. |
+| `BRWSR_CEF_SWITCHES="a b=c"` | Extra Chromium switches; the benchmarks pass `--remote-debugging-port` this way. |
+| `BRWSR_CPU_FRAMES=1` | Frames through `on_paint`, as CPU pixels, instead of dmabufs. |
+| `BRWSR_NO_SUBSURFACE=1` | GPUI draws every frame instead of the subsurface showing it. |
+| `BRWSR_COPY_FRAMES=1` | Copy each frame into a texture of our own instead of drawing Chromium's buffer. |
+
+## Measuring
+
+- `bench/suite.py` compares brwsr with Google Chrome, scenario by scenario, in about 3 minutes: startup, scrolling, WebGL, 4K video, audio in a background tab, 40 tabs and 20 real sites. `speedometer` and `motionmark` run when named. `--rounds N` repeats; `--only brwsr,brwsr-dev,chrome` picks the browsers. `brwsr` is the installed copy, `brwsr-dev` this tree's build (`target/bundle-release`, as `./run.sh` leaves it). Results go to `bench/out/suite-<time>.json`; `--report <file>` prints one again. The file's docstring defines each measurement.
+- Run `bench/media.sh` once first, for the test videos and audio. `--warmup` fills the browsers' profiles (caches, ad block lists).
+- `bench/probe.py` runs one browser on a page that idles, scrolls and idles again, and splits CPU, GPU time and memory by process.
+- The suite runs each browser alone on Hyprland workspace 7 and switches the screen there. Power and GPU figures are the whole machine's, so close anything busy (a playing video skews them). Don't close browsers you didn't start.
+- Frame timing: with `WAYLAND_DEBUG=1`, a browser logs each surface commit and each `wp_presentation_feedback` event with timestamps, which gives commit-to-screen and input-to-screen times for both brwsr and Chrome. Two diagnostics removed for the 0.4.0 release are in commit `b94f8ce`, to bring back for such work: `BRWSR_PRESENT_LOG` (each page frame's commit and presentation time) and `BRWSR_PROFILE` (`src/profile.rs`: where GPUI's thread spends its time).
+
+## Releasing
+
+1. Set `version` in `Cargo.toml`; `cargo build --release` updates `Cargo.lock`. Update the version in the README's install example.
+2. `./package.sh` builds `dist/brwsr-<version>-x86_64.tar.zst` and its `.sha256`: the browser and the CEF runtime, stripped of debug symbols, built in `target/package` with this machine's paths left out, plus the `.desktop` entry, icon (`assets/brwsr.svg`), license notices and `install.sh`.
+3. Check it installs: extract it and run `install.sh` (close brwsr first).
+4. Commit "Release <version>", tag `v<version>`, push both, then `gh release create v<version> dist/brwsr-<version>-x86_64.tar.zst dist/brwsr-<version>-x86_64.tar.zst.sha256 --title "brwsr <version>"`, with notes as earlier releases': What's new, Install or update, Known limits.
+
+## Decisions
+
+- The 30 fps mode (`frame_rate.rs`) stays, though it costs MotionMark most of its score (295 against 1260 without it). Off screen, Chromium redraws the whole page for every frame, so a small animation (Wikipedia's pulsing dot) kept the GPU 20% busy at 165 Hz, 3 W. MotionMark lowers its load as the frame rate drops, which shrinks its changes further, so its Multiply and Suits tests end at almost nothing; Speedometer is the same either way. Small animations run at 30 fps until there's input. Don't change it without asking.
+- Downloads save without a dialog, and a page may download several files without input between (Chromium would ask; the permission handler in `client.rs` allows it). brwsr has no prompts to ask with.
+- The settings button can't be hidden: it's the way back to the settings.
+
+## Conventions
+
+- Comments and docs say why, in plain sentences. Where a number drove a choice, say what was measured and on what.
+- One commit per change, on `main`. The title is short and imperative; the body says what changed and why, with measurements. Commit messages don't name design references.
+- The desktop's look is read, not copied: colors and font from the current Omarchy theme (`colors.toml`, `shell.toml`), rounding from Hyprland's settings, animation timings from the Hyprland config named in `src/motion.rs`.

@@ -127,7 +127,11 @@ wrap_app! {
             };
             // Overlay scrollbars: thin, and shown only while scrolling (like
             // macOS), instead of a 15 px scrollbar always beside the page.
-            add_to_list("enable-features", "OverlayScrollbar");
+            // In its default mode ("device"), Chromium 158 uses them only
+            // where the OS settings ask for them, and with CEF on its own
+            // thread it finds they don't: "overlay" makes them overlay
+            // regardless.
+            add_to_list("enable-features", "OverlayScrollbar:mode/overlay");
             // Installed extensions (see extensions.rs).
             for extension in EXTENSIONS.get().into_iter().flatten() {
                 add_to_list("load-extension", &extension.to_string_lossy());

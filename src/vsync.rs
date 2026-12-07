@@ -214,12 +214,6 @@ impl Phase {
         let at = earliest + (wait * refresh as f64) as u64;
         self.timer = Timer::Full { at, aimed: true };
         self.samples.clear();
-        if crate::subsurface::present_log() {
-            eprintln!(
-                "brwsr: frame timer set again at {at}: commits landed {:.1} ms before a vblank",
-                lead / 1e6
-            );
-        }
         Some(at)
     }
 }

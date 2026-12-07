@@ -98,14 +98,15 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Sug
 
     let mut completion = String::new();
     let mut first = None;
-    if complete && !typed.contains(char::is_whitespace) {
-        if let Some((rest, row)) = inline(typed, &pages, now) {
-            completion = rest;
-            first = Some(Suggestion {
-                fill: format!("{text}{completion}"),
-                ..row
-            });
-        }
+    if complete
+        && !typed.contains(char::is_whitespace)
+        && let Some((rest, row)) = inline(typed, &pages, now)
+    {
+        completion = rest;
+        first = Some(Suggestion {
+            fill: format!("{text}{completion}"),
+            ..row
+        });
     }
     let first = first.unwrap_or_else(|| match &address {
         // An address in history shows as its page.
@@ -366,7 +367,7 @@ fn past_searches(typed: &str, history: &[Visited], now: u64) -> Vec<Suggestion> 
                 fill: terms.clone(),
                 dim_from: terms.len(),
                 bold: (typed_end < terms.len())
-                    .then(|| typed_end..terms.len())
+                    .then_some(typed_end..terms.len())
                     .into_iter()
                     .collect(),
                 text: terms,
