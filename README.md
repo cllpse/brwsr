@@ -92,6 +92,8 @@ GPUI draws the page itself while something it draws (the context menu, for examp
 
 Off screen, Chromium draws and copies the whole page for every frame, however little of it changed, so a small endless animation (the pulsing dot in Wikipedia's toolbar) kept the GPU 20% busy at the display's 165 Hz, where Chrome needs 1%. So while frames change only small parts of the page (2% or less), and the page gets no pointer, wheel or key input for half a second, Chromium draws it at 30 frames per second; any larger change, any input, or sound playing brings back the display's rate at once (`src/frame_rate.rs`). On that Wikipedia page, this takes the GPU from 22% busy to 5% and the machine from 12.4 to 7.3 W. A small muted video plays at 30 frames per second too.
 
+Chromium's GPU process runs ANGLE on EGL, as Chrome does on Wayland, rather than on GLX, its default under X11 (which CEF's frame buffers need; see `src/cef_app.rs`). Through GLX it converted every decoded video frame before using it: for 4K video at 60 fps, 9% of the GPU. With EGL, 4K video keeps the GPU 42% busy rather than 48%, and the machine draws 18.3 W rather than 19.6 W.
+
 Pages are drawn at 150% zoom, as Chrome's default zoom set to 150%: the browser tells Chromium the display is 1.5× denser, so pages lay out as when zoomed and stay sharp. Sites zoomed by hand zoom from there (Chromium keeps that zoom per site, in the profile, and it multiplies with the 150%); Ctrl+0 puts the site back at 150% and forgets its zoom, as in Chrome.
 
 ## history and bookmarks

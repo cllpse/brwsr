@@ -95,6 +95,14 @@ wrap_app! {
                     }
                 }
             }
+            // ANGLE on EGL, as Chrome uses on Wayland, rather than on GLX,
+            // its default on X11. Through GLX the GPU process can't use
+            // VA-API's decoded video frames directly and converts each one
+            // first (VA-API post-processing: 9% of the GPU's compute engine
+            // for 4K at 60 fps).
+            if command_line.has_switch(Some(&"use-angle".into())) == 0 {
+                switch("use-angle", Some("gl-egl"));
+            }
             // Started without a window and with remote debugging, Chrome
             // stays up after its last browser closes, for the DevTools client
             // to close it, and CEF's shutdown waits on that forever.
