@@ -103,6 +103,8 @@ pub struct WebView {
     /// Size of the shown frame, so a resize doesn't stretch it.
     frame_size: Option<Size<Pixels>>,
     hidden: bool,
+    /// The frame rate CEF was last given (see `frame_rate.rs`).
+    rate: i32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -183,6 +185,7 @@ impl WebView {
             .map(|interval| (1. / interval.as_secs_f64()).round() as i32)
             .unwrap_or(60)
             .clamp(30, 240);
+        state.borrow_mut().pacer = crate::frame_rate::Pacer::new(frame_rate, Instant::now());
         let shared_texture = std::env::var_os("BRWSR_CPU_FRAMES").is_none();
         state.borrow_mut().page_wanted = shared_texture
             && std::env::var_os("BRWSR_NO_SUBSURFACE").is_none()
@@ -228,6 +231,7 @@ impl WebView {
             stale_images: Vec::new(),
             frame_size: None,
             hidden: false,
+            rate: frame_rate,
             _subscriptions: subscriptions,
         }
     }
@@ -340,8 +344,31 @@ impl WebView {
         }
     }
 
+    /// Gives CEF the frame rate the page should be drawn at now, if it
+    /// changed (see `frame_rate.rs`).
+    fn pace(&mut self) {
+        let rate = {
+            let state = self.state.borrow();
+            state.pacer.rate(state.audible.any(), Instant::now())
+        };
+        if rate != self.rate
+            && let Some(host) = self.host()
+        {
+            host.set_windowless_frame_rate(rate);
+            self.rate = rate;
+        }
+    }
+
+    /// The page got input: drawn at the display's rate again before CEF
+    /// handles it.
+    fn input(&mut self) {
+        self.state.borrow_mut().pacer.input(Instant::now());
+        self.pace();
+    }
+
     /// Picks up what CEF's handlers changed during the last pump.
     fn flush(&mut self, cx: &mut Context<Self>) {
+        self.pace();
         let (changed, new_frame, open_requests, link_requests, context_menu, origin) = {
             let mut state = self.state.borrow_mut();
             (
@@ -691,6 +718,7 @@ impl Render for WebView {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                this.input();
                 let flags = keys::modifiers(&event.modifiers, event.pressed_button);
                 let mouse = this.mouse_event(event.position, flags);
                 if let Some(host) = this.host() {
@@ -706,6 +734,7 @@ impl Render for WebView {
                 }
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
+                this.input();
                 let delta = event.delta.pixel_delta(px(40.));
                 let mouse = this.mouse_event(event.position, keys::modifiers(&event.modifiers, None));
                 if let Some(host) = this.host() {
@@ -717,6 +746,7 @@ impl Render for WebView {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.input();
                 if let Some(host) = this.host() {
                     for key in keys::key_events(&event.keystroke, true, event.is_held) {
                         host.send_key_event(Some(&key));
@@ -725,6 +755,7 @@ impl Render for WebView {
                 cx.stop_propagation();
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                this.input();
                 if let Some(host) = this.host() {
                     for key in keys::key_events(&event.keystroke, false, false) {
                         host.send_key_event(Some(&key));
@@ -737,6 +768,7 @@ impl Render for WebView {
 
 impl WebView {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.input();
         window.focus(&self.focus, cx);
         let flags = keys::modifiers(&event.modifiers, Some(event.button));
         let mouse = self.mouse_event(event.position, flags);
@@ -744,6 +776,7 @@ impl WebView {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.input();
         let mouse = self.mouse_event(event.position, keys::modifiers(&event.modifiers, None));
         self.send_click(&mouse, event.button, true, event.click_count);
     }

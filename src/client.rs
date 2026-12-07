@@ -93,6 +93,9 @@ pub struct State {
     pub new_frame: bool,
     /// The page's frames that are playing sound (see `audio.rs`).
     pub audible: crate::audio::Audible,
+    /// How often the page should be drawn, from what its frames change and
+    /// its input (see `frame_rate.rs`).
+    pub pacer: crate::frame_rate::Pacer,
     /// Where GPUI draws the page's corners under its subsurface (see
     /// `corners.rs`), in the frame's pixels; set as the view is laid out.
     pub corner_squares: Vec<(i32, i32, i32, i32)>,
@@ -179,6 +182,8 @@ wrap_render_handler! {
             let mut state = self.handlers.state.borrow_mut();
             state.frame = Some(PaintedFrame::Cpu(bgra, width as u32, height as u32));
             state.new_frame = true;
+            // These frames' changes aren't weighed: the display's rate.
+            state.pacer.frame(1., std::time::Instant::now());
         }
 
         fn on_accelerated_paint(
@@ -203,6 +208,13 @@ wrap_render_handler! {
             // and Vulkan driver.
             match unsafe { texture.update(info) } {
                 Ok(frame) => {
+                    let share = if info.extra.has_capture_update_rect != 0 {
+                        let update = &info.extra.capture_update_rect;
+                        crate::frame_rate::share((update.width, update.height), frame.content_size)
+                    } else {
+                        1.
+                    };
+                    state.pacer.frame(share, std::time::Instant::now());
                     let showed_page = state.page.as_ref().is_some_and(PageSurface::shows_page);
                     let shown = state.page.as_mut().is_some_and(|page| {
                         let plane = &info.planes[0];

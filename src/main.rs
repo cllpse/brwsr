@@ -26,6 +26,7 @@ mod corners;
 mod dmabuf;
 mod extensions;
 mod fades;
+mod frame_rate;
 mod keys;
 mod library;
 mod menu;
