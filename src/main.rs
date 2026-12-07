@@ -38,6 +38,7 @@ mod suggest;
 mod tab_widths;
 mod theme;
 mod toolbar;
+mod vsync;
 mod webview;
 
 use gpui_kit::*;

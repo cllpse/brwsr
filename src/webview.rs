@@ -23,7 +23,10 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     rc::Weak,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicI32, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -111,8 +114,12 @@ pub struct WebView {
     warm: bool,
     /// The page is in its fullscreen (the Fullscreen API).
     fullscreen: bool,
-    /// The frame rate CEF was last given (see `frame_rate.rs`).
+    /// The frame rate CEF was last given (see `frame_rate.rs`), and the same
+    /// for the sets still on their way (see `vsync::set_rate`).
     rate: i32,
+    wanted_rate: Arc<AtomicI32>,
+    /// When CEF's thread last set the rate (0: not since we looked).
+    rate_set_at: Arc<AtomicU64>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -253,6 +260,8 @@ impl WebView {
             warm: false,
             fullscreen: false,
             rate: frame_rate,
+            wanted_rate: Arc::new(AtomicI32::new(frame_rate)),
+            rate_set_at: Arc::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -408,17 +417,43 @@ impl WebView {
     }
 
     /// Gives CEF the frame rate the page should be drawn at now, if it
-    /// changed (see `frame_rate.rs`).
+    /// changed (see `frame_rate.rs`), or the same rate again at the moment
+    /// that brings its frames in step with the display (see `vsync.rs`).
+    ///
+    /// A change goes out at once, even where it puts frames out of step:
+    /// Chromium starts ticking at a new rate only after its next tick at
+    /// the old one, a long wait at the low rate if it's ticking already.
     fn pace(&mut self) {
-        let rate = {
-            let state = self.state.borrow();
-            state.pacer.rate(state.audible.any(), Instant::now())
+        let now = crate::subsurface::monotonic_ns();
+        let set_at = {
+            let mut state = self.state.borrow_mut();
+            let state = &mut *state;
+            let started = self.rate_set_at.swap(0, Ordering::Relaxed);
+            if started != 0 {
+                state.vsync.timer_started(started);
+            }
+            if let Some(page) = &state.page {
+                for frame in page.take_presented() {
+                    state.vsync.presented(frame);
+                }
+            }
+            let rate = state.pacer.rate(state.audible.any(), Instant::now());
+            let full = rate == state.pacer.full_rate();
+            if rate != self.rate {
+                self.rate = rate;
+                self.wanted_rate.store(rate, Ordering::Relaxed);
+                state.vsync.rate_set(now, full);
+                Some(now)
+            } else if full {
+                state.vsync.realign(now)
+            } else {
+                None
+            }
         };
-        if rate != self.rate
+        if let Some(at) = set_at
             && let Some(host) = self.host()
         {
-            host.set_windowless_frame_rate(rate);
-            self.rate = rate;
+            crate::vsync::set_rate(host, self.wanted_rate.clone(), self.rate_set_at.clone(), at);
         }
     }
 

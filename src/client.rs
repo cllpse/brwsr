@@ -182,6 +182,8 @@ pub struct State {
     /// How often the page should be drawn, from what its frames change and
     /// its input (see `frame_rate.rs`).
     pub pacer: crate::frame_rate::Pacer,
+    /// Its frame timer, against the display's vblanks (see `vsync.rs`).
+    pub vsync: crate::vsync::Phase,
     /// Where GPUI draws the page's corners under its subsurface (see
     /// `corners.rs`), in the frame's pixels; set as the view is laid out.
     pub corner_squares: Vec<(i32, i32, i32, i32)>,

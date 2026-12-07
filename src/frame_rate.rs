@@ -40,6 +40,11 @@ impl Pacer {
         Self { full_rate, active: now }
     }
 
+    /// The display's rate.
+    pub fn full_rate(&self) -> i32 {
+        self.full_rate
+    }
+
     /// A frame arrived, having changed `share` of the page (1 when unknown).
     pub fn frame(&mut self, share: f64, now: Instant) {
         if share > SMALL {
