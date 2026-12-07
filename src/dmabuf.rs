@@ -23,7 +23,7 @@ use crate::profile::{self, Counter};
 use ash::vk;
 use cef::{AcceleratedPaintInfo, sys::cef_color_type_t};
 use gpui_wgpu::wgpu::{self, hal::api::Vulkan};
-use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
@@ -76,6 +76,72 @@ pub struct FrameTexture {
     implicit_modifier: Option<((u32, u32, vk::Format), u64)>,
 }
 
+/// A frame from `on_accelerated_paint`, kept past the call (which runs on
+/// CEF's thread) for GPUI's thread: CEF's buffer, by a duplicate of its fd,
+/// and what CEF said about it.
+pub struct PaintedBuffer {
+    pub fd: OwnedFd,
+    pub offset: u64,
+    pub stride: u32,
+    pub modifier: u64,
+    format: cef_color_type_t,
+    /// The buffer's size, and the part of it with the page (x, y, width,
+    /// height), in pixels.
+    coded_size: (i32, i32),
+    visible: (i32, i32, i32, i32),
+    /// What changed since the previous frame (x, y, width, height), if known.
+    pub update: Option<(i32, i32, i32, i32)>,
+}
+
+impl PaintedBuffer {
+    /// Takes the place of `older`, a frame GPUI never took: what changed is
+    /// then what changed in either.
+    pub fn replace(&mut self, older: PaintedBuffer) {
+        self.update = match (older.update, self.update) {
+            _ if older.coded_size != self.coded_size => None,
+            (Some(a), Some(b)) => {
+                let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+                Some((x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y))
+            }
+            _ => None,
+        };
+    }
+
+    /// The share of the page that changed (1 when unknown).
+    pub fn share(&self) -> f64 {
+        let (x, y, width, height) = self.visible;
+        let content = ((x + width).max(1) as u32, (y + height).max(1) as u32);
+        match self.update {
+            Some((_, _, width, height)) => crate::frame_rate::share((width, height), content),
+            None => 1.,
+        }
+    }
+
+    /// Call inside `on_accelerated_paint`, while CEF keeps `info` valid.
+    pub fn new(info: &AcceleratedPaintInfo) -> Result<Self, String> {
+        if info.plane_count != 1 {
+            return Err(format!("unsupported frame: {} planes", info.plane_count));
+        }
+        let plane = &info.planes[0];
+        // SAFETY: CEF keeps the fd open during the call.
+        let fd = unsafe { BorrowedFd::borrow_raw(plane.fd) }
+            .try_clone_to_owned()
+            .map_err(|e| format!("dup dmabuf fd: {e}"))?;
+        let rect = |r: &cef::Rect| (r.x, r.y, r.width, r.height);
+        Ok(Self {
+            fd,
+            offset: plane.offset,
+            stride: plane.stride,
+            modifier: info.modifier,
+            format: *info.format.as_ref(),
+            coded_size: (info.extra.coded_size.width, info.extra.coded_size.height),
+            visible: rect(&info.extra.visible_rect),
+            update: (info.extra.has_capture_update_rect != 0)
+                .then(|| rect(&info.extra.capture_update_rect)),
+        })
+    }
+}
+
 pub struct Frame {
     pub texture: wgpu::Texture,
     /// Visible part of the texture (width, height) from its top-left corner.
@@ -111,18 +177,14 @@ impl FrameTexture {
     /// Makes CEF's new frame drawable.
     ///
     /// # Safety
-    /// Call inside `on_accelerated_paint`, while CEF keeps `info` valid. CEF
-    /// and GPUI must use the same GPU and Vulkan driver.
-    pub unsafe fn update(&mut self, info: &AcceleratedPaintInfo) -> Result<Frame, String> {
-        let width = info.extra.coded_size.width.max(0) as u32;
-        let height = info.extra.coded_size.height.max(0) as u32;
-        if width == 0 || height == 0 || info.plane_count != 1 {
-            return Err(format!(
-                "unsupported frame: {width}x{height}, {} planes",
-                info.plane_count
-            ));
+    /// CEF and GPUI must use the same GPU and Vulkan driver.
+    pub unsafe fn update(&mut self, info: &PaintedBuffer) -> Result<Frame, String> {
+        let width = info.coded_size.0.max(0) as u32;
+        let height = info.coded_size.1.max(0) as u32;
+        if width == 0 || height == 0 {
+            return Err(format!("unsupported frame: {width}x{height}"));
         }
-        let format = match *info.format.as_ref() {
+        let format = match info.format {
             cef_color_type_t::CEF_COLOR_TYPE_BGRA_8888 => {
                 (wgpu::TextureFormat::Bgra8Unorm, vk::Format::B8G8R8A8_UNORM)
             }
@@ -143,10 +205,10 @@ impl FrameTexture {
             self.copy_target = None;
         }
 
-        let visible = &info.extra.visible_rect;
+        let (x, y, visible_width, visible_height) = info.visible;
         let content_size = (
-            ((visible.x + visible.width).max(1) as u32).min(width),
-            ((visible.y + visible.height).max(1) as u32).min(height),
+            ((x + visible_width).max(1) as u32).min(width),
+            ((y + visible_height).max(1) as u32).min(height),
         );
         let (source, key, modifier) = profile::measure(Counter::Import, || unsafe {
             self.imported(info, size, format)
@@ -186,18 +248,13 @@ impl FrameTexture {
                 })
             })
             .clone();
-        let region = if fresh || info.extra.has_capture_update_rect == 0 {
-            (0, 0, width, height)
-        } else {
-            let r = &info.extra.capture_update_rect;
-            let x = (r.x.max(0) as u32).min(width);
-            let y = (r.y.max(0) as u32).min(height);
-            (
-                x,
-                y,
-                (r.width.max(0) as u32).min(width - x),
-                (r.height.max(0) as u32).min(height - y),
-            )
+        let region = match info.update {
+            Some((x, y, w, h)) if !fresh => {
+                let x = (x.max(0) as u32).min(width);
+                let y = (y.max(0) as u32).min(height);
+                (x, y, (w.max(0) as u32).min(width - x), (h.max(0) as u32).min(height - y))
+            }
+            _ => (0, 0, width, height),
         };
         if region.2 > 0
             && region.3 > 0
@@ -214,19 +271,18 @@ impl FrameTexture {
     /// with its key and explicit modifier.
     unsafe fn imported(
         &mut self,
-        info: &AcceleratedPaintInfo,
+        info: &PaintedBuffer,
         size: wgpu::Extent3d,
         format: (wgpu::TextureFormat, vk::Format),
     ) -> Result<(wgpu::Texture, ImportKey, u64), String> {
-        let plane = &info.planes[0];
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstat(plane.fd, &mut stat) } != 0 {
+        if unsafe { libc::fstat(info.fd.as_raw_fd(), &mut stat) } != 0 {
             return Err(format!("fstat dmabuf: {}", std::io::Error::last_os_error()));
         }
         let key = ImportKey {
             inode: (stat.st_dev, stat.st_ino),
-            offset: plane.offset,
-            stride: plane.stride,
+            offset: info.offset,
+            stride: info.stride,
             modifier: info.modifier,
         };
         self.frames += 1;
@@ -258,19 +314,18 @@ impl FrameTexture {
     /// Wraps CEF's dmabuf in a wgpu texture (no copy).
     unsafe fn import(
         &mut self,
-        info: &AcceleratedPaintInfo,
+        info: &PaintedBuffer,
         size: wgpu::Extent3d,
         format: (wgpu::TextureFormat, vk::Format),
         modifier: u64,
     ) -> Result<wgpu::Texture, String> {
-        let plane = &info.planes[0];
         let hal_texture = {
             let hal_device = unsafe { self.device.as_hal::<Vulkan>() }
                 .ok_or("GPUI's device is not using Vulkan")?;
             let device = hal_device.raw_device();
             let layouts = [vk::SubresourceLayout {
-                offset: plane.offset,
-                row_pitch: u64::from(plane.stride),
+                offset: info.offset,
+                row_pitch: u64::from(info.stride),
                 ..Default::default()
             }];
             let mut modifier_info = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default()
@@ -298,8 +353,9 @@ impl FrameTexture {
                 .map_err(|e| format!("create dmabuf image: {e:?}"))?;
             let requirements = unsafe { device.get_image_memory_requirements(image) };
 
-            let fd = unsafe { BorrowedFd::borrow_raw(plane.fd) }
-                .try_clone_to_owned()
+            let fd = info
+                .fd
+                .try_clone()
                 .map_err(|e| format!("dup dmabuf fd: {e}"))?;
             let external_fd = ash::khr::external_memory_fd::Device::new(
                 hal_device.shared_instance().raw_instance(),
@@ -396,7 +452,7 @@ impl FrameTexture {
     /// modifier, as Mesa does for its own implicit-layout imports.
     fn resolve_modifier(
         &mut self,
-        info: &AcceleratedPaintInfo,
+        info: &PaintedBuffer,
         key: (u32, u32, vk::Format),
     ) -> Result<u64, String> {
         if info.modifier != DRM_FORMAT_MOD_INVALID {
@@ -407,7 +463,7 @@ impl FrameTexture {
         {
             return Ok(modifier);
         }
-        let tiling = amdgpu_tiling_info(info.planes[0].fd)?;
+        let tiling = amdgpu_tiling_info(info.fd.as_raw_fd())?;
         let swizzle_mode = tiling & 0x1f;
         let dcc_offset_256b = (tiling >> 5) & 0xff_ffff;
         if dcc_offset_256b != 0 {

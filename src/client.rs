@@ -1,26 +1,108 @@
-//! CEF side of a web view: the handlers for one browser, and the state they
-//! share with the GPUI view (`webview.rs`).
+//! CEF side of a web view: the handlers for one browser, and the state the
+//! GPUI view (`webview.rs`) keeps from what they report.
 //!
-//! With `external_message_pump`, CEF's UI thread is our main thread: every
-//! handler here runs inside `cef::do_message_loop_work` (see `cef_app.rs`),
-//! so state is shared through `Rc<RefCell>`. Never hold a borrow of it
-//! across a CEF call, because CEF may call back into a handler synchronously.
+//! The handlers run on CEF's own UI thread (see `cef_app.rs`). They send what
+//! they learn to GPUI's main thread through an inbox, as changes to the
+//! browser's `State`, which lives there; GPUI applies them in order and
+//! then lets the views look (see `start_inbox`). Only the view's size and
+//! scale, which CEF asks for and waits on, are shared directly (`Shared`).
+//! A frame's buffer comes across as a duplicate of its fd.
 
 use crate::{
-    dmabuf::FrameTexture,
     corners,
+    dmabuf::{FrameTexture, PaintedBuffer},
     subsurface::{self, PageSurface},
 };
 use cef::{rc::Rc as _, *};
+use futures::{StreamExt as _, channel::mpsc};
 use gpui_wgpu::wgpu;
 use std::{
     cell::RefCell,
-    rc::Rc as StdRc,
-    sync::atomic::{AtomicUsize, Ordering},
+    collections::HashMap,
+    rc::{Rc as StdRc, Weak},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
 };
 
 /// Browsers created and not yet closed; shutdown waits for this to reach 0.
 pub static OPEN_BROWSERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A change to one browser's state (by its id), from CEF's thread.
+type Update = (usize, Box<dyn FnOnce(&mut State) + Send>);
+
+/// Where handlers send their changes; see `start_inbox`.
+static INBOX: OnceLock<mpsc::UnboundedSender<Update>> = OnceLock::new();
+
+/// Ids for browsers' states, and the states by id (on GPUI's thread).
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+thread_local! {
+    static STATES: RefCell<HashMap<usize, Weak<RefCell<State>>>> = RefCell::default();
+}
+
+/// Applies the handlers' changes on GPUI's main thread as they come, then
+/// calls `after` so views can pick them up. Call before creating browsers.
+pub fn start_inbox(after: fn(&mut gpui_kit::App), cx: &mut gpui_kit::App) {
+    let (sender, mut receiver) = mpsc::unbounded::<Update>();
+    INBOX.set(sender).expect("the inbox starts once");
+    let apply = |(id, change): Update| {
+        let state = STATES.with_borrow(|states| states.get(&id).and_then(Weak::upgrade));
+        if let Some(state) = state {
+            change(&mut state.borrow_mut());
+        }
+    };
+    cx.spawn(async move |cx| {
+        while let Some(first) = receiver.next().await {
+            crate::profile::measure(crate::profile::Counter::Pump, || {
+                apply(first);
+                while let Ok(update) = receiver.try_recv() {
+                    apply(update);
+                }
+            });
+            cx.update(after);
+            crate::profile::report();
+        }
+    })
+    .detach();
+}
+
+/// What CEF's thread and GPUI's share directly: the view's size in DIPs and
+/// the device scale factor, which CEF asks for and waits on, and the newest
+/// frame.
+#[derive(Default)]
+pub struct Shared {
+    geometry: Mutex<((i32, i32), f32)>,
+    painted: Mutex<Painted>,
+}
+
+/// Frames CEF painted that GPUI hasn't taken yet. Only the newest is kept:
+/// while GPUI's thread is busy, CEF goes on painting, and GPUI then shows
+/// the latest frame rather than each in turn.
+#[derive(Default)]
+struct Painted {
+    newest: Option<PaintedBuffer>,
+    /// Each frame's share of the page that changed, and when it came (for
+    /// the pacer).
+    frames: Vec<(f64, Instant)>,
+}
+
+impl Shared {
+    /// Keeps CEF's newest frame. Returns whether GPUI has to be told:
+    /// whether it was waiting for none.
+    fn paint(&self, mut buffer: PaintedBuffer) -> bool {
+        let Ok(mut painted) = self.painted.lock() else {
+            return false;
+        };
+        painted.frames.push((buffer.share(), Instant::now()));
+        if let Some(older) = painted.newest.take() {
+            buffer.replace(older);
+        }
+        painted.newest = Some(buffer);
+        painted.frames.len() == 1
+    }
+}
 
 /// A frame from CEF, waiting for the view to show it.
 pub enum PaintedFrame {
@@ -43,9 +125,13 @@ pub struct ContextMenuRequest {
     pub frame: Option<Frame>,
 }
 
-/// State shared between a browser's CEF handlers and its GPUI view.
+/// A browser's state, kept on GPUI's thread from what its CEF handlers report.
 #[derive(Default)]
 pub struct State {
+    /// Identifies the browser's changes in the inbox.
+    pub id: usize,
+    /// What CEF's thread reads directly; see `set_geometry`.
+    pub shared: Arc<Shared>,
     /// View size in DIPs and the device scale factor, reported to CEF: the
     /// display's scale times the page zoom (see `webview.rs`).
     pub view_size: (i32, i32),
@@ -108,11 +194,108 @@ pub struct State {
 }
 
 impl State {
+    /// A new browser's state, registered for its handlers' changes.
+    pub fn new() -> SharedState {
+        let mut state = State::default();
+        state.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let id = state.id;
+        let state = StdRc::new(RefCell::new(state));
+        STATES.with_borrow_mut(|states| states.insert(id, StdRc::downgrade(&state)));
+        state
+    }
+
+    /// Sets the view's size (DIPs) and scale, for CEF too. Returns whether
+    /// each changed.
+    pub fn set_geometry(&mut self, view_size: (i32, i32), scale: f32) -> (bool, bool) {
+        let changed = (self.view_size != view_size, self.scale != scale);
+        self.view_size = view_size;
+        self.scale = scale;
+        if let Ok(mut geometry) = self.shared.geometry.lock() {
+            *geometry = (view_size, scale);
+        }
+        changed
+    }
+
+    /// Takes CEF's newest frame: shown through the subsurface, or kept for
+    /// GPUI to draw.
+    fn take_painted(&mut self) {
+        let Some((newest, frames)) = self
+            .shared
+            .painted
+            .lock()
+            .ok()
+            .map(|mut painted| (painted.newest.take(), std::mem::take(&mut painted.frames)))
+        else {
+            return;
+        };
+        for (share, at) in frames {
+            self.pacer.frame(share, at);
+        }
+        if let Some(buffer) = newest {
+            self.paint(buffer);
+        }
+    }
+
+    fn paint(&mut self, buffer: PaintedBuffer) {
+        let Some((device, queue)) = gpui_wgpu::external_texture::device() else {
+            return;
+        };
+        let texture = self
+            .frame_texture
+            .get_or_insert_with(|| FrameTexture::new(device, queue));
+        // SAFETY: CEF and GPUI share the GPU and Vulkan driver.
+        let frame = match unsafe { texture.update(&buffer) } {
+            Ok(frame) => frame,
+            Err(error) => {
+                if !self.import_error_logged {
+                    self.import_error_logged = true;
+                    eprintln!("brwsr: can't show a GPU frame: {error}");
+                }
+                return;
+            }
+        };
+        let showed_page = self.page.as_ref().is_some_and(PageSurface::shows_page);
+        let shown = self.page.as_mut().is_some_and(|page| {
+            page.present(&subsurface::Frame {
+                key: frame.key,
+                fd: std::os::fd::AsFd::as_fd(&buffer.fd),
+                offset: buffer.offset as u32,
+                stride: buffer.stride,
+                modifier: frame.modifier,
+                format: frame.drm_format,
+                size: frame.size,
+                content: frame.content_size,
+                damage: buffer.update,
+            })
+        });
+        // Kept either way: GPUI draws it if the page gets covered.
+        self.frame = Some(PaintedFrame::Gpu(frame.texture, frame.content_size));
+        // GPUI draws this frame, or starts or stops drawing under the
+        // subsurface.
+        let shows_page = self.page.as_ref().is_some_and(PageSurface::shows_page);
+        self.new_frame = !shown || shows_page != showed_page;
+        // GPUI's copy of the page's corners may be out of date.
+        if shown && !self.corner_squares.is_empty() {
+            let squares = &self.corner_squares;
+            self.corners_changed |= buffer.update.is_none_or(|damage| {
+                squares
+                    .iter()
+                    .any(|&square| corners::overlap(damage, square))
+            });
+        }
+    }
+
     /// Lets go of the browser's frame buffers while it's hidden.
     pub fn release_frame_buffers(&mut self) {
         if let Some(texture) = &mut self.frame_texture {
             texture.release_imports();
         }
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        let _ = STATES.try_with(|states| states.borrow_mut().remove(&self.id));
     }
 }
 
@@ -127,16 +310,36 @@ pub struct Favicon {
     pub height: u32,
 }
 
+/// What every handler of one browser holds: where its changes go, and what
+/// it reads directly.
 #[derive(Clone)]
 struct Handlers {
-    state: SharedState,
+    id: usize,
+    shared: Arc<Shared>,
 }
 
 impl Handlers {
-    fn update(&self, f: impl FnOnce(&mut State)) {
-        let mut state = self.state.borrow_mut();
-        f(&mut state);
-        state.changed = true;
+    /// Sends a change to the browser's state, for GPUI's thread.
+    fn send(&self, change: impl FnOnce(&mut State) + Send + 'static) {
+        if let Some(inbox) = INBOX.get() {
+            let _ = inbox.unbounded_send((self.id, Box::new(change)));
+        }
+    }
+
+    /// Sends a change the view shows (`changed`).
+    fn update(&self, change: impl FnOnce(&mut State) + Send + 'static) {
+        self.send(|state| {
+            change(state);
+            state.changed = true;
+        });
+    }
+
+    fn geometry(&self) -> ((i32, i32), f32) {
+        self.shared
+            .geometry
+            .lock()
+            .map(|geometry| *geometry)
+            .unwrap_or_default()
     }
 }
 
@@ -148,7 +351,7 @@ wrap_render_handler! {
     impl RenderHandler {
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             if let Some(rect) = rect {
-                let (width, height) = self.handlers.state.borrow().view_size;
+                let ((width, height), _) = self.handlers.geometry();
                 rect.width = width.max(1);
                 rect.height = height.max(1);
             }
@@ -162,7 +365,7 @@ wrap_render_handler! {
             let Some(screen_info) = screen_info else {
                 return 0;
             };
-            screen_info.device_scale_factor = self.handlers.state.borrow().scale.max(1.);
+            screen_info.device_scale_factor = self.handlers.geometry().1.max(1.);
             1
         }
 
@@ -182,11 +385,12 @@ wrap_render_handler! {
             let len = width as usize * height as usize * 4;
             // SAFETY: CEF passes width*height BGRA pixels, valid for this call.
             let bgra = unsafe { std::slice::from_raw_parts(buffer, len) }.to_vec();
-            let mut state = self.handlers.state.borrow_mut();
-            state.frame = Some(PaintedFrame::Cpu(bgra, width as u32, height as u32));
-            state.new_frame = true;
-            // These frames' changes aren't weighed: the display's rate.
-            state.pacer.frame(1., std::time::Instant::now());
+            self.handlers.send(move |state| {
+                state.frame = Some(PaintedFrame::Cpu(bgra, width as u32, height as u32));
+                state.new_frame = true;
+                // These frames' changes aren't weighed: the display's rate.
+                state.pacer.frame(1., std::time::Instant::now());
+            });
         }
 
         fn on_accelerated_paint(
@@ -200,64 +404,18 @@ wrap_render_handler! {
             if type_ != PaintElementType::VIEW {
                 return;
             }
-            let Some((device, queue)) = gpui_wgpu::external_texture::device() else {
-                return;
-            };
-            let mut state = self.handlers.state.borrow_mut();
-            let texture = state
-                .frame_texture
-                .get_or_insert_with(|| FrameTexture::new(device, queue));
-            // SAFETY: inside on_accelerated_paint; CEF and GPUI share the GPU
-            // and Vulkan driver.
-            match unsafe { texture.update(info) } {
-                Ok(frame) => {
-                    let share = if info.extra.has_capture_update_rect != 0 {
-                        let update = &info.extra.capture_update_rect;
-                        crate::frame_rate::share((update.width, update.height), frame.content_size)
-                    } else {
-                        1.
-                    };
-                    state.pacer.frame(share, std::time::Instant::now());
-                    let showed_page = state.page.as_ref().is_some_and(PageSurface::shows_page);
-                    let shown = state.page.as_mut().is_some_and(|page| {
-                        let plane = &info.planes[0];
-                        let update = &info.extra.capture_update_rect;
-                        page.present(&subsurface::Frame {
-                            key: frame.key,
-                            // SAFETY: CEF keeps the fd open during this call.
-                            fd: unsafe { std::os::fd::BorrowedFd::borrow_raw(plane.fd) },
-                            offset: plane.offset as u32,
-                            stride: plane.stride,
-                            modifier: frame.modifier,
-                            format: frame.drm_format,
-                            size: frame.size,
-                            content: frame.content_size,
-                            damage: (info.extra.has_capture_update_rect != 0)
-                                .then_some((update.x, update.y, update.width, update.height)),
-                        })
-                    });
-                    // Kept either way: GPUI draws it if the page gets covered.
-                    state.frame = Some(PaintedFrame::Gpu(frame.texture, frame.content_size));
-                    // GPUI draws this frame, or starts or stops drawing
-                    // under the subsurface.
-                    let shows_page = state.page.as_ref().is_some_and(PageSurface::shows_page);
-                    state.new_frame = !shown || shows_page != showed_page;
-                    // GPUI's copy of the page's corners is out of date.
-                    if shown && !state.corner_squares.is_empty() {
-                        let update = &info.extra.capture_update_rect;
-                        let damage = (info.extra.has_capture_update_rect != 0)
-                            .then_some((update.x, update.y, update.width, update.height));
-                        state.corners_changed |= damage.is_none_or(|damage| {
-                            state.corner_squares.iter().any(|&square| corners::overlap(damage, square))
-                        });
+            match PaintedBuffer::new(info) {
+                Ok(buffer) => {
+                    if self.handlers.shared.paint(buffer) {
+                        self.handlers.send(State::take_painted);
                     }
                 }
-                Err(error) => {
+                Err(error) => self.handlers.send(move |state| {
                     if !state.import_error_logged {
                         state.import_error_logged = true;
                         eprintln!("brwsr: can't show a GPU frame: {error}");
                     }
-                }
+                }),
             }
         }
     }
@@ -277,7 +435,7 @@ wrap_display_handler! {
         ) {
             if frame.is_some_and(|frame| frame.is_main() != 0) {
                 let url = url.map(|url| url.to_string()).unwrap_or_default();
-                self.handlers.update(|state| {
+                self.handlers.update(move |state| {
                     // A different site: its favicon (if any) is announced
                     // anew, and the last one's doesn't stay meanwhile.
                     let host = host_of(&url);
@@ -306,10 +464,11 @@ wrap_display_handler! {
             };
             let message = message.to_string();
             if let Some((frame, audible)) = crate::audio::report(&message) {
-                let mut state = self.handlers.state.borrow_mut();
-                let was = state.audible.any();
-                state.audible.set(frame, audible);
-                state.changed |= was != state.audible.any();
+                self.handlers.send(move |state| {
+                    let was = state.audible.any();
+                    state.audible.set(frame, audible);
+                    state.changed |= was != state.audible.any();
+                });
                 return 1;
             }
             crate::adblock::on_console_message(browser, &message) as _
@@ -318,12 +477,12 @@ wrap_display_handler! {
         fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: ::std::os::raw::c_int) {
             // Off-screen, CEF only resizes the content: the window goes
             // fullscreen in the browser (see `Browser::on_webview_event`).
-            self.handlers.update(|state| state.fullscreen_request = Some(fullscreen != 0));
+            self.handlers.update(move |state| state.fullscreen_request = Some(fullscreen != 0));
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = title.map(|title| title.to_string()).unwrap_or_default();
-            self.handlers.update(|state| state.title = title);
+            self.handlers.update(move |state| state.title = title);
         }
 
         fn on_favicon_urlchange(
@@ -334,7 +493,8 @@ wrap_display_handler! {
             let Some(url) = icon_urls.and_then(|list| first_string(list)) else {
                 return;
             };
-            self.handlers.update(|state| state.favicon_url = Some(url.clone()));
+            let announced = url.clone();
+            self.handlers.update(move |state| state.favicon_url = Some(announced));
             // Chromium fetches it (with the page's cookies and cache) and
             // decodes it, .ico included.
             if let Some(host) = browser.and_then(|browser| browser.host()) {
@@ -351,7 +511,7 @@ wrap_display_handler! {
             _custom_cursor_info: Option<&CursorInfo>,
         ) -> ::std::os::raw::c_int {
             let cursor = *type_.as_ref() as i32;
-            self.handlers.update(|state| state.cursor = cursor);
+            self.handlers.update(move |state| state.cursor = cursor);
             // Handled: the view sets the cursor.
             1
         }
@@ -392,7 +552,7 @@ wrap_download_image_callback! {
                         height: height as u32,
                     })
             });
-            self.handlers.update(|state| {
+            self.handlers.update(move |state| {
                 // Ignore a download that a newer favicon replaced.
                 if state.favicon_url.as_ref() == Some(&url) {
                     state.favicon = favicon;
@@ -419,10 +579,11 @@ wrap_load_handler! {
                 crate::audio::on_load_start(frame);
                 let id = CefString::from(&frame.identifier()).to_string();
                 let main = frame.is_main() != 0;
-                let mut state = self.handlers.state.borrow_mut();
-                let was = state.audible.any();
-                state.audible.loading(&id, main);
-                state.changed |= was != state.audible.any();
+                self.handlers.send(move |state| {
+                    let was = state.audible.any();
+                    state.audible.loading(&id, main);
+                    state.changed |= was != state.audible.any();
+                });
             }
         }
 
@@ -433,7 +594,7 @@ wrap_load_handler! {
             can_go_back: ::std::os::raw::c_int,
             can_go_forward: ::std::os::raw::c_int,
         ) {
-            self.handlers.update(|state| {
+            self.handlers.update(move |state| {
                 state.loading = is_loading != 0;
                 state.can_go_back = can_go_back != 0;
                 state.can_go_forward = can_go_forward != 0;
@@ -466,7 +627,7 @@ wrap_life_span_handler! {
         ) -> ::std::os::raw::c_int {
             // New windows become tabs.
             if let Some(url) = target_url.map(|url| url.to_string()).filter(|url| !url.is_empty()) {
-                self.handlers.update(|state| state.open_requests.push(url));
+                self.handlers.update(move |state| state.open_requests.push(url));
             }
             // Cancel the popup itself.
             1
@@ -508,7 +669,7 @@ wrap_context_menu_handler! {
                 link: Some(text(params.link_url())).filter(|url| !url.is_empty()),
                 frame: frame.map(|frame| frame.clone()),
             };
-            self.handlers.update(|state| state.context_menu = Some(request));
+            self.handlers.update(move |state| state.context_menu = Some(request));
         }
     }
 }
@@ -535,9 +696,9 @@ wrap_request_handler! {
                 return 0;
             };
             if target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB {
-                self.handlers.update(|state| state.link_requests.push(url));
+                self.handlers.update(move |state| state.link_requests.push(url));
             } else if target_disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB {
-                self.handlers.update(|state| state.open_requests.push(url));
+                self.handlers.update(move |state| state.open_requests.push(url));
             } else {
                 return 0;
             }
@@ -583,46 +744,55 @@ wrap_client! {
     }
 }
 
-/// Creates an off-screen browser for `url`. `shared_texture` selects the GPU
-/// frame path; otherwise frames come through `on_paint` (CPU).
+/// Creates an off-screen browser for `url`, reporting to `state`, on CEF's
+/// thread; waits for it. `shared_texture` selects the GPU frame path;
+/// otherwise frames come through `on_paint` (CPU).
 pub fn create_browser(
-    state: SharedState,
+    state: &State,
     url: &str,
     frame_rate: i32,
     shared_texture: bool,
 ) -> Option<Browser> {
-    let window_info = WindowInfo {
-        windowless_rendering_enabled: 1,
-        shared_texture_enabled: shared_texture as _,
-        ..Default::default()
+    let handlers = Handlers {
+        id: state.id,
+        shared: state.shared.clone(),
     };
-    let settings = BrowserSettings {
-        windowless_frame_rate: frame_rate,
-        // Opaque white, like Chrome, where a page sets no background. CEF's
-        // default (0) makes off-screen pages transparent there, which the
-        // page's subsurface (XRGB, alpha ignored) shows as black.
-        background_color: 0xFFFF_FFFF,
-        ..Default::default()
-    };
-    let handlers = Handlers { state };
-    let mut client = ClientImpl::new(
-        RenderHandlerImpl::new(handlers.clone()),
-        DisplayHandlerImpl::new(handlers.clone()),
-        LoadHandlerImpl::new(handlers.clone()),
-        LifeSpanHandlerImpl::new(handlers.clone()),
-        ContextMenuHandlerImpl::new(handlers.clone()),
-        RequestHandlerImpl::new(handlers),
-    );
-    // Checks requests against the ad blocker's lists.
-    let mut context = crate::adblock::request_context();
-    browser_host_create_browser_sync(
-        Some(&window_info),
-        Some(&mut client),
-        Some(&url.into()),
-        Some(&settings),
-        None,
-        context.as_mut(),
-    )
+    let url = url.to_string();
+    crate::cef_app::on_ui_thread(move || {
+        let window_info = WindowInfo {
+            windowless_rendering_enabled: 1,
+            shared_texture_enabled: shared_texture as _,
+            ..Default::default()
+        };
+        let settings = BrowserSettings {
+            windowless_frame_rate: frame_rate,
+            // Opaque white, like Chrome, where a page sets no background.
+            // CEF's default (0) makes off-screen pages transparent there,
+            // which the page's subsurface (XRGB, alpha ignored) shows as
+            // black.
+            background_color: 0xFFFF_FFFF,
+            ..Default::default()
+        };
+        let mut client = ClientImpl::new(
+            RenderHandlerImpl::new(handlers.clone()),
+            DisplayHandlerImpl::new(handlers.clone()),
+            LoadHandlerImpl::new(handlers.clone()),
+            LifeSpanHandlerImpl::new(handlers.clone()),
+            ContextMenuHandlerImpl::new(handlers.clone()),
+            RequestHandlerImpl::new(handlers),
+        );
+        // Checks requests against the ad blocker's lists.
+        let mut context = crate::adblock::request_context();
+        browser_host_create_browser_sync(
+            Some(&window_info),
+            Some(&mut client),
+            Some(&url.as_str().into()),
+            Some(&settings),
+            None,
+            context.as_mut(),
+        )
+    })
+    .flatten()
 }
 
 fn host_of(url: &str) -> Option<String> {

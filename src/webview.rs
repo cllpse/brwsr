@@ -172,7 +172,8 @@ fn clear_texture() -> Option<wgpu::Texture> {
     })
 }
 
-/// Live web views, refreshed after every CEF pump (see `flush_all`).
+/// Live web views, refreshed after every batch of CEF's changes (see
+/// `flush_all`).
 #[derive(Default)]
 struct WebViews(Vec<WeakEntity<WebView>>);
 
@@ -180,11 +181,13 @@ impl Global for WebViews {}
 
 impl WebView {
     pub fn new(url: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = SharedState::default();
+        let state = State::new();
         {
             let mut state = state.borrow_mut();
-            state.view_size = page_size(window.viewport_size());
-            state.scale = window.scale_factor() * PAGE_ZOOM;
+            state.set_geometry(
+                page_size(window.viewport_size()),
+                window.scale_factor() * PAGE_ZOOM,
+            );
             state.url = url.to_string();
         }
         // Match the display, so Chromium doesn't draw frames nobody sees.
@@ -205,7 +208,7 @@ impl WebView {
         {
             state.borrow_mut().page = page;
         }
-        let browser = client::create_browser(state.clone(), url, frame_rate, shared_texture);
+        let browser = client::create_browser(&state.borrow(), url, frame_rate, shared_texture);
 
         let focus = cx.focus_handle();
         let subscriptions = vec![
@@ -426,7 +429,7 @@ impl WebView {
         self.pace();
     }
 
-    /// Picks up what CEF's handlers changed during the last pump.
+    /// Picks up what CEF's handlers changed since the last batch.
     fn flush(&mut self, cx: &mut Context<Self>) {
         self.pace();
         let fullscreen = self.state.borrow_mut().fullscreen_request.take();
@@ -727,10 +730,7 @@ impl Render for WebView {
                         let (resized, rescaled) = {
                             let mut state = state.borrow_mut();
                             state.origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-                            let resized = state.view_size != view_size;
-                            let rescaled = state.scale != scale;
-                            state.view_size = view_size;
-                            state.scale = scale;
+                            let (resized, rescaled) = state.set_geometry(view_size, scale);
                             state.corner_squares = patches.squares((
                                 (f32::from(bounds.size.width) * display_scale).round() as i32,
                                 (f32::from(bounds.size.height) * display_scale).round() as i32,
@@ -885,7 +885,7 @@ impl WebView {
 }
 
 /// Lets every web view pick up what CEF's handlers changed. Runs after each
-/// CEF pump.
+/// batch of their changes (see `client::start_inbox`).
 pub fn flush_all(cx: &mut App) {
     let views = cx.default_global::<WebViews>().0.clone();
     for view in views {

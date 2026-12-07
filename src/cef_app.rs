@@ -1,84 +1,64 @@
-//! Process-wide CEF setup: subprocess dispatch, initialization, the message
-//! pump, and shutdown.
+//! Process-wide CEF setup: subprocess dispatch, initialization, CEF's own
+//! thread, and shutdown.
 //!
-//! CEF runs with `external_message_pump`, so its UI thread is our main
-//! thread. CEF says when it has work through `on_schedule_message_pump_work`
-//! (called on any thread). Those requests go over a channel to a task on
-//! GPUI's main-thread executor, which calls `do_message_loop_work`. Every CEF
-//! handler callback runs inside that call.
+//! CEF runs its browser-process UI thread itself (`multi_threaded_message_
+//! loop`), apart from GPUI's main thread: its work, often hundreds of
+//! milliseconds a second while pages load, never holds up GPUI's frames, nor
+//! GPUI's frames its work. Handlers run on CEF's thread and report to GPUI's
+//! through an inbox (see `client.rs`). GPUI's thread calls CEF's browser,
+//! host and frame methods directly, which CEF allows from any thread: they
+//! post to its own. Browsers are created on CEF's thread (`on_ui_thread`).
 
 use cef::*;
-use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
 use std::{
-    cell::Cell,
     path::PathBuf,
-    sync::{OnceLock, atomic::Ordering},
+    sync::{Arc, Mutex, OnceLock, atomic::Ordering},
     time::{Duration, Instant},
 };
 
 /// Unpacked extensions to load (browser process only; see extensions.rs).
 static EXTENSIONS: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
-/// Pump requests from `on_schedule_message_pump_work`: delay in ms.
-static PUMP_REQUESTS: OnceLock<mpsc::UnboundedSender<i64>> = OnceLock::new();
+/// A job for CEF's UI thread.
+type Job = Box<dyn FnOnce() + Send>;
 
-/// The longest the pump sleeps without a request, as in CEF's own
-/// external-pump sample (cefclient).
-const MAX_PUMP_DELAY: Duration = Duration::from_millis(1000 / 30);
-
-/// CEF runs work for at most 10 ms per `do_message_loop_work` and doesn't
-/// ask for another call if work is left over (its scheduler believes a call
-/// is coming). A pump that ran about that long gets a quick follow-up, after
-/// GPUI had a turn.
-const LONG_PUMP: Duration = Duration::from_millis(8);
-const FOLLOW_UP: Duration = Duration::from_millis(1);
-
-/// A pump can run 10 ms, longer than a frame at 165 Hz, so pumping while the
-/// toolbar animates drops frames. While CEF has a lot to do (it just ran a
-/// long pump, or a page started loading), its work waits for the toolbar's
-/// animations, up to `MAX_HOLD` (a bit over the longest, `motion::OPEN`).
-/// Otherwise pumps are short (a playing video's frames) and go on as usual.
-const MAX_HOLD: Duration = Duration::from_millis(150);
-/// How long after a long pump CEF counts as busy.
-const BUSY_FOR: Duration = Duration::from_millis(1000);
-
-thread_local! {
-    /// Until when the toolbar animates.
-    static ANIMATING_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// When CEF last had a lot to do.
-    static BUSY_AT: Cell<Option<Instant>> = const { Cell::new(None) };
-}
-
-/// The toolbar animates until `until`: CEF's work waits, if it's heavy.
-pub fn hold_pump(until: Instant) {
-    ANIMATING_UNTIL.set(Some(ANIMATING_UNTIL.get().map_or(until, |at| at.max(until))));
-}
-
-/// A page starts loading: CEF has a lot to do soon.
-pub fn expect_busy() {
-    BUSY_AT.set(Some(Instant::now()));
-}
-
-/// When a pump due at `at` runs: later while the toolbar animates and CEF
-/// is busy, by `MAX_HOLD` at most.
-fn held(at: Instant) -> Instant {
-    let busy = BUSY_AT.get().is_some_and(|busy| busy.elapsed() < BUSY_FOR);
-    match ANIMATING_UNTIL.get() {
-        Some(until) if busy => at.max(until.min(at + MAX_HOLD)),
-        _ => at,
+wrap_task! {
+    struct JobTask {
+        job: Arc<Mutex<Option<Job>>>,
     }
-}
 
-wrap_browser_process_handler! {
-    struct PumpScheduler;
-
-    impl BrowserProcessHandler {
-        fn on_schedule_message_pump_work(&self, delay_ms: i64) {
-            if let Some(requests) = PUMP_REQUESTS.get() {
-                let _ = requests.unbounded_send(delay_ms);
+    impl Task {
+        fn execute(&self) {
+            let job = self.job.lock().ok().and_then(|mut job| job.take());
+            if let Some(job) = job {
+                job();
             }
         }
     }
+}
+
+/// Runs `f` on CEF's UI thread, later; false if CEF can't (it's shutting
+/// down).
+pub fn post_to_ui_thread(f: impl FnOnce() + Send + 'static) -> bool {
+    let mut task = JobTask::new(Arc::new(Mutex::new(Some(Box::new(f) as Job))));
+    post_task(ThreadId::UI, Some(&mut task)) != 0
+}
+
+/// Runs `f` on CEF's UI thread and waits for its result; `None` if CEF
+/// can't run it (it's shutting down). CEF's thread never waits for GPUI's,
+/// so this can't deadlock.
+pub fn on_ui_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if currently_on(ThreadId::UI) != 0 {
+        return Some(f());
+    }
+    let (result, receive) = std::sync::mpsc::sync_channel(1);
+    if !post_to_ui_thread(move || {
+        let _ = result.send(f());
+    }) {
+        return None;
+    }
+    // Dropped unrun, the job drops `result`, which ends the wait.
+    receive.recv().ok()
 }
 
 wrap_app! {
@@ -98,7 +78,6 @@ wrap_app! {
                     .append_switch_with_value(Some(&name.into()), Some(&value.into())),
                 None => command_line.append_switch(Some(&name.into())),
             };
-            switch("no-startup-window", None);
             switch("noerrdialogs", None);
             // Don't ask the desktop keyring for a password store.
             switch("password-store", Some("basic"));
@@ -115,6 +94,15 @@ wrap_app! {
                         None => switch(item, None),
                     }
                 }
+            }
+            // Started without a window and with remote debugging, Chrome
+            // stays up after its last browser closes, for the DevTools client
+            // to close it, and CEF's shutdown waits on that forever.
+            let debugging = ["remote-debugging-port", "remote-debugging-pipe"]
+                .iter()
+                .any(|&name| command_line.has_switch(Some(&name.into())) != 0);
+            if !debugging {
+                switch("no-startup-window", None);
             }
             // Adds to a list switch, after anything given already: a second
             // copy of the switch would replace the first rather than add.
@@ -144,10 +132,6 @@ wrap_app! {
                 crate::pages::register_scheme(registrar);
             }
         }
-
-        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(PumpScheduler::new())
-        }
     }
 }
 
@@ -160,14 +144,9 @@ pub fn execute_subprocess(args: &args::Args) -> Option<i32> {
     (code >= 0).then_some(code)
 }
 
-/// Initializes CEF in the browser process. Returns the pump requests for
-/// [`start_pump`].
-pub fn initialize(args: &args::Args) -> mpsc::UnboundedReceiver<i64> {
-    let (requests, receiver) = mpsc::unbounded();
+/// Initializes CEF in the browser process; its UI thread starts.
+pub fn initialize(args: &args::Args) {
     let _ = EXTENSIONS.set(crate::extensions::installed());
-    PUMP_REQUESTS
-        .set(requests)
-        .expect("CEF is initialized once");
 
     // Cookies, history and caches persist here.
     let root = data_dir();
@@ -176,7 +155,7 @@ pub fn initialize(args: &args::Args) -> mpsc::UnboundedReceiver<i64> {
         // namespaces. BRWSR_NO_SANDBOX=1 turns it off if neither works.
         no_sandbox: std::env::var_os("BRWSR_NO_SANDBOX").is_some() as _,
         windowless_rendering_enabled: 1,
-        external_message_pump: 1,
+        multi_threaded_message_loop: 1,
         root_cache_path: root.to_string_lossy().as_ref().into(),
         cache_path: root.join("profile").to_string_lossy().as_ref().into(),
         persist_session_cookies: 1,
@@ -192,56 +171,6 @@ pub fn initialize(args: &args::Args) -> mpsc::UnboundedReceiver<i64> {
     );
     assert_eq!(ok, 1, "CEF failed to initialize");
     crate::pages::register_handlers();
-    receiver
-}
-
-/// Runs CEF's work on GPUI's main thread whenever CEF asks for it, then calls
-/// `after_work` so views can pick up what the handlers changed.
-pub fn start_pump(
-    mut requests: mpsc::UnboundedReceiver<i64>,
-    after_work: fn(&mut gpui_kit::App),
-    cx: &mut gpui_kit::App,
-) {
-    cx.spawn(async move |cx| {
-        let mut due = Some(Instant::now());
-        loop {
-            let now = Instant::now();
-            let base = due.map_or(now + MAX_PUMP_DELAY, |due| due.min(now + MAX_PUMP_DELAY));
-            let wait = held(base).saturating_duration_since(now);
-            if !wait.is_zero() {
-                let mut timer = cx.background_executor().timer(wait).fuse();
-                futures::select! {
-                    request = requests.next() => {
-                        let Some(delay_ms) = request else { break };
-                        crate::profile::request(delay_ms);
-                        let at = Instant::now() + Duration::from_millis(delay_ms.max(0) as u64);
-                        due = Some(due.map_or(at, |due| due.min(at)));
-                        continue;
-                    }
-                    _ = timer => {}
-                }
-                // The toolbar started animating meanwhile: the pump waits,
-                // still `MAX_HOLD` at most from when it was due.
-                if held(base) > Instant::now() {
-                    due = Some(base);
-                    continue;
-                }
-            }
-            if let Some(due) = due {
-                crate::profile::lateness(due.elapsed());
-            }
-            let started = Instant::now();
-            crate::profile::measure(crate::profile::Counter::Pump, do_message_loop_work);
-            let long = started.elapsed() >= LONG_PUMP;
-            if long {
-                BUSY_AT.set(Some(Instant::now()));
-            }
-            due = long.then(|| Instant::now() + FOLLOW_UP);
-            cx.update(after_work);
-            crate::profile::report();
-        }
-    })
-    .detach();
 }
 
 /// Waits (briefly) for closing browsers to finish, then shuts CEF down.
@@ -249,9 +178,10 @@ pub fn start_pump(
 pub fn shutdown() {
     let deadline = Instant::now() + Duration::from_secs(2);
     while crate::client::OPEN_BROWSERS.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
-        do_message_loop_work();
         std::thread::sleep(Duration::from_millis(5));
     }
+    // CEF's UI thread runs until nothing keeps the profile alive.
+    on_ui_thread(crate::adblock::release_context);
     cef::shutdown();
 }
 

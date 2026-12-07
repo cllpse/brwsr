@@ -1,6 +1,6 @@
-//! `BRWSR_PROFILE=1`: once a second, prints where the main thread's CPU
-//! time went (CEF's work vs. importing frames vs. GPUI) and how CEF's pump
-//! requests and frame buffers behave, to stderr.
+//! `BRWSR_PROFILE=1`: once a second, prints where GPUI's main thread's CPU
+//! time went (applying what CEF's handlers reported, importing frames, GPUI)
+//! and how CEF's frame buffers behave, to stderr.
 
 use std::{
     cell::RefCell,
@@ -16,7 +16,7 @@ fn enabled() -> bool {
 
 #[derive(Clone, Copy)]
 pub enum Counter {
-    /// `do_message_loop_work`, including the handlers it calls.
+    /// Applying a batch of CEF handlers' changes (see `client::start_inbox`).
     Pump,
     /// Wrapping CEF's dmabuf as a texture.
     Import,
@@ -35,11 +35,6 @@ struct Stats {
     cpu_at_start: Duration,
     counts: [u32; COUNTERS],
     times: [Duration; COUNTERS],
-    requests: u32,
-    immediate_requests: u32,
-    requested_delay_ms: i64,
-    late: Duration,
-    late_max: Duration,
     reuse_min: u64,
     pool_max: usize,
 }
@@ -51,11 +46,6 @@ impl Stats {
             cpu_at_start: thread_cpu(),
             counts: [0; COUNTERS],
             times: [Duration::ZERO; COUNTERS],
-            requests: 0,
-            immediate_requests: 0,
-            requested_delay_ms: 0,
-            late: Duration::ZERO,
-            late_max: Duration::ZERO,
             reuse_min: u64::MAX,
             pool_max: 0,
         }
@@ -98,26 +88,6 @@ pub fn measure<T>(counter: Counter, f: impl FnOnce() -> T) -> T {
     result
 }
 
-/// A pump request from CEF.
-pub fn request(delay_ms: i64) {
-    with_stats(|s| {
-        s.requests += 1;
-        if delay_ms <= 0 {
-            s.immediate_requests += 1;
-        } else {
-            s.requested_delay_ms += delay_ms;
-        }
-    });
-}
-
-/// How late a pump ran after it was due.
-pub fn lateness(late: Duration) {
-    with_stats(|s| {
-        s.late += late;
-        s.late_max = s.late_max.max(late);
-    });
-}
-
 /// A frame arrived in a buffer last used `distance` frames ago, from a pool
 /// of `pool` buffers.
 pub fn buffer_reuse(distance: u64, pool: usize) {
@@ -142,26 +112,16 @@ pub fn report() {
         let ms = |c: Counter| s.times[c as usize].as_secs_f64() * 1000. / secs;
         let count = |c: Counter| s.counts[c as usize];
         let total = (thread_cpu() - s.cpu_at_start).as_secs_f64() * 1000. / secs;
-        let pump = ms(Counter::Pump);
+        let inbox = ms(Counter::Pump);
         eprintln!(
-            "profile: main thread {total:5.1} ms/s = cef pump {pump:5.1} (import {:4.1}, copy submit {:4.1}) + other/gpui {:5.1} | pumps {} paints {} renders {} subsurface {}",
+            "profile: main thread {total:5.1} ms/s = cef changes {inbox:5.1} (import {:4.1}, copy submit {:4.1}) + other/gpui {:5.1} | batches {} paints {} renders {} subsurface {} | buffers {} reused after >= {} frames",
             ms(Counter::Import),
             ms(Counter::Submit),
-            total - pump,
+            total - inbox,
             count(Counter::Pump),
             count(Counter::Import),
             count(Counter::Render),
             count(Counter::Present),
-        );
-        let delayed = s.requests - s.immediate_requests;
-        eprintln!(
-            "profile:   requests {} ({} immediate, {} delayed avg {:.1} ms) | pump late avg {:.2} ms max {:.1} ms | buffers {} reused after >= {} frames",
-            s.requests,
-            s.immediate_requests,
-            delayed,
-            s.requested_delay_ms as f64 / delayed.max(1) as f64,
-            s.late.as_secs_f64() * 1000. / count(Counter::Pump).max(1) as f64,
-            s.late_max.as_secs_f64() * 1000.,
             s.pool_max,
             s.reuse_min,
         );

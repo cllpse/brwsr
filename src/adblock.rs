@@ -34,7 +34,7 @@ use ::adblock::{
 };
 use cef::*;
 use std::{
-    cell::OnceCell,
+    cell::RefCell,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
     time::{Duration, Instant, SystemTime},
@@ -444,7 +444,7 @@ wrap_request_context_handler! {
 }
 
 thread_local! {
-    static CONTEXT: OnceCell<Option<RequestContext>> = const { OnceCell::new() };
+    static CONTEXT: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
 }
 
 /// The request context for tabs: the global one (same profile, cookies and
@@ -454,15 +454,21 @@ pub fn request_context() -> Option<RequestContext> {
     if !enabled() {
         return None;
     }
-    CONTEXT.with(|context| {
-        context
-            .get_or_init(|| {
-                let mut global = request_context_get_global_context()?;
+    CONTEXT.with_borrow_mut(|context| {
+        if context.is_none() {
+            *context = request_context_get_global_context().and_then(|mut global| {
                 let mut checker = RequestChecker::new();
                 request_context_cef_create_context_shared(Some(&mut global), Some(&mut checker))
-            })
-            .clone()
+            });
+        }
+        context.clone()
     })
+}
+
+/// Lets go of the request context. CEF's UI thread runs until every request
+/// context is gone, so call this on it before shutting CEF down.
+pub fn release_context() {
+    let _ = CONTEXT.try_with(|context| context.borrow_mut().take());
 }
 
 /// The script for a page (or frame) that starts loading: hides what the

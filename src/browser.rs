@@ -13,7 +13,6 @@
 //! page's frames (up to the display's refresh rate) don't rebuild it.
 
 use crate::{
-    cef_app,
     fades::Fades,
     library, pages,
     theme::Look,
@@ -80,10 +79,6 @@ const HOME_URL: &str = "https://www.google.com/";
 
 /// The key of the active tab's hover controls' fade: its id with this bit.
 const ACTIVE_CONTROLS: u64 = 1 << 63;
-
-/// How long CEF's heavy work waits after an animated frame (see
-/// `cef_app::hold_pump`): until shortly after the animation's last frame.
-const HOLD_AFTER_FRAME: Duration = Duration::from_millis(40);
 
 /// How long the pointer rests on a background tab before Chromium draws it
 /// (see `WebView::set_warm`): long enough to pass over tabs on the way.
@@ -558,8 +553,6 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<WebView> {
-        // Loading the page keeps CEF busy for a while.
-        cef_app::expect_busy();
         let view = cx.new(|cx| WebView::new(url, window, cx));
         let tab = &mut self.tabs[ix];
         tab._subscription = Some(cx.subscribe_in(&view, window, Self::on_webview_event));
@@ -752,11 +745,7 @@ impl Browser {
         if ix >= self.tabs.len() {
             return;
         }
-        // Dropping the view closes its browser, which keeps CEF busy.
         let tab = self.tabs.remove(ix);
-        if tab.view.is_some() {
-            cef_app::expect_busy();
-        }
         self.hovered_tab = None;
         let now = Instant::now();
         if let Some(width) = self.tab_widths.current(tab.id, now) {
@@ -1945,7 +1934,6 @@ impl Render for Browser {
         let fading = self.fades.end(now);
         if resizing || fading {
             window.request_animation_frame();
-            cef_app::hold_pump(now + HOLD_AFTER_FRAME);
         }
 
         div()

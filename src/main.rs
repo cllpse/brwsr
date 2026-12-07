@@ -52,7 +52,7 @@ fn main() {
     if let Some(code) = cef_app::execute_subprocess(&args) {
         std::process::exit(code);
     }
-    let pump = cef_app::initialize(&args);
+    cef_app::initialize(&args);
     adblock::start();
     extensions::start();
     corners::init();
@@ -69,7 +69,7 @@ fn main() {
             gpui_kit::component::Theme::sync_base(cx);
             theme::init(cx);
             browser::init(cx);
-            cef_app::start_pump(pump, webview::flush_all, cx);
+            client::start_inbox(webview::flush_all, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     webview::close_all(cx);
