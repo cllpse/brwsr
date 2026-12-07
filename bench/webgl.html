@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>webgl</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #000; } canvas { display: block; width: 100vw; height: 100vh; }</style>
+</head><body><canvas id="c"></canvas>
+<script>
+// A full-window fragment shader with a fixed cost per pixel (layered value
+// noise), drawn at the device's resolution: the GPU does the same work in any
+// browser, so frame rates and costs compare. bench.run(seconds) reports the
+// frame rate the page sees.
+const canvas = document.getElementById("c");
+const gl = canvas.getContext("webgl2", { antialias: false });
+const vs = `#version 300 es
+in vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }`;
+const fs = `#version 300 es
+precision highp float; uniform vec2 r; uniform float t; out vec4 o;
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+  return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+void main() { vec2 uv = gl_FragCoord.xy / r.y * 3.; float v = 0., a = .5;
+  for (int k = 0; k < 10; k++) { v += a * n(uv + t * .3 * float(k + 1)); uv = uv * 2.02 + vec2(1.7, 9.2); a *= .5; }
+  o = vec4(.5 + .5 * cos(6.28 * (v + vec3(0., .33, .67)) + t), 1.); }`;
+function shader(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(prog); gl.useProgram(prog);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, "p"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const ur = gl.getUniformLocation(prog, "r"), ut = gl.getUniformLocation(prog, "t");
+function draw(now) {
+  const w = Math.round(innerWidth * devicePixelRatio), h = Math.round(innerHeight * devicePixelRatio);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h); gl.uniform2f(ur, w, h); gl.uniform1f(ut, now / 1000);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+window.bench = {
+  run(seconds) {
+    return new Promise(resolve => {
+      const iv = []; let last = performance.now(); const end = last + seconds * 1000;
+      function tick(now) {
+        iv.push(now - last); last = now;
+        if (now < end) return requestAnimationFrame(tick);
+        iv.shift(); const s = [...iv].sort((a, b) => a - b);
+        const q = f => s[Math.min(s.length - 1, Math.floor(s.length * f))];
+        const avg = iv.reduce((a, b) => a + b) / iv.length;
+        resolve({ fps: 1000 / avg, p50: q(0.5), p95: q(0.95), p99: q(0.99), max: s[s.length - 1],
+                  pixels: canvas.width * canvas.height });
+      }
+      requestAnimationFrame(tick);
+    });
+  },
+};
+</script></body></html>

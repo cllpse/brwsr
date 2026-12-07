@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>media</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #888; font: 14px system-ui, sans-serif; }
+video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; }</style>
+</head><body>
+<script>
+// ?video=<url> plays a muted, looping video filling the window; ?audio=<url>
+// a looping audio track (start it with a user gesture, e.g. CDP's
+// Runtime.evaluate userGesture). bench.frames(seconds) counts the video
+// frames actually presented, through requestVideoFrameCallback.
+const params = new URLSearchParams(location.search);
+const video = params.get("video"), audio = params.get("audio");
+const el = document.createElement(video ? "video" : "audio");
+el.loop = true;
+if (video) { el.muted = true; el.playsInline = true; }
+document.body.append(el);
+window.bench = {
+  // The source is set here, so a tool watching the page's media (CDP's Media
+  // domain) sees the player from the start, decoder choice included.
+  play() { if (!el.src) el.src = video || audio; return el.play().then(() => true); },
+  state: () => ({ paused: el.paused, time: el.currentTime, hidden: document.visibilityState }),
+  frames(seconds) {
+    return new Promise(resolve => {
+      const q0 = el.getVideoPlaybackQuality(); const t0 = performance.now(); let first = null, last = null;
+      const cb = (now, meta) => {
+        if (!first) first = meta; last = meta;
+        if (performance.now() - t0 < seconds * 1000) return el.requestVideoFrameCallback(cb);
+        const q1 = el.getVideoPlaybackQuality();
+        const dt = (last.expectedDisplayTime - first.expectedDisplayTime) / 1000;
+        resolve({ fps: (last.presentedFrames - first.presentedFrames) / dt,
+                  dropped: q1.droppedVideoFrames - q0.droppedVideoFrames,
+                  decoded: q1.totalVideoFrames - q0.totalVideoFrames,
+                  width: el.videoWidth, height: el.videoHeight });
+      };
+      el.requestVideoFrameCallback(cb);
+    });
+  },
+};
+</script></body></html>
