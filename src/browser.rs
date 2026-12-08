@@ -58,12 +58,14 @@ pub(crate) const TAB_RADIUS: f32 = TAB_HEIGHT / 2.;
 /// so both sit as far from the tab's ends.
 pub(crate) const TAB_PADDING: f32 = 10.;
 
-/// An inactive tab's background while hovered, and a dragged tab's: set
-/// here rather than taken from the theme, whose `darker_background` it was
-/// (#E6E6E6 in the light theme it was set for, over the pill's #F6F6F6), a
-/// little lighter.
-fn tab_hover() -> Hsla {
-    rgb(0xEDEDED).into()
+/// How far an inactive tab's hover goes from the pill toward the buttons'
+/// hover: a little lighter, so #EDEDED in the light theme it was set for
+/// (pill #F6F6F6, hover #E6E6E6), and as much subtler in a dark one.
+const TAB_HOVER: f32 = 9. / 16.;
+
+/// An inactive tab's background while hovered, and a dragged tab's.
+fn tab_hover(look: &Look) -> Hsla {
+    look.pill.blend(look.hover.opacity(TAB_HOVER))
 }
 
 /// Between tabs. A separator between inactive tabs is drawn in it, in the
@@ -1995,7 +1997,7 @@ impl Browser {
     ) -> AnyElement {
         let tab = &self.tabs[ix];
         let accent = look.accent;
-        let (text, strong, hover) = (look.text, look.text_strong, tab_hover());
+        let (text, strong, hover) = (look.text, look.text_strong, tab_hover(look));
         let narrow = width < tab_widths::TITLED_MIN;
         let tab_group = SharedString::from(format!("tab-{ix}"));
         let title_color = TitleColor::hovered(text, tab_group.clone(), strong);
@@ -2283,7 +2285,7 @@ impl Render for DraggedTab {
                 .pr(px(TAB_PADDING + 5.))
                 .gap(px(TAB_PADDING))
                 .rounded(px(TAB_RADIUS))
-                .bg(tab_hover())
+                .bg(tab_hover(look))
                 .shadow_md()
                 .font_family(look.font_family.clone())
                 .text_size(toolbar::text_size(look))
