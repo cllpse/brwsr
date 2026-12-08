@@ -4,8 +4,8 @@
 //! on titles, so a page loading or retitling doesn't move anything:
 //!
 //! - Inactive tabs all get the same width, as wide as the room allows up to
-//!   [`MAX`], and down to [`MIN`]. Below [`TITLED_MIN`] they show only their
-//!   favicons.
+//!   [`MAX`], and down to [`MIN`]. More tabs than fit at that scroll (see
+//!   [`Scroll`]): no scrollbar, the wheel or a touchpad moves them.
 //! - The active tab (the smart search field) gets the rest of the room, and
 //!   never less than [`ACTIVE_MIN`].
 //! - After a tab is closed with the pointer, the widths stay as they were
@@ -24,10 +24,15 @@ use std::{collections::HashMap, time::Instant};
 
 /// The active tab's narrowest.
 pub const ACTIVE_MIN: f32 = 300.;
-/// An inactive tab's narrowest and widest.
-pub const MIN: f32 = 50.;
+/// An inactive tab's narrowest and widest. At its narrowest a tab still
+/// shows its favicon and the start of its title (four or five letters at
+/// Omarchy's default text size), so tabs of one site can be told apart;
+/// once tabs would be narrower, they scroll instead. Before they scrolled,
+/// tabs went down to 50, favicon only.
+pub const MIN: f32 = 120.;
 pub const MAX: f32 = 300.;
-/// Below this, a title shows too little to recognize: favicons only.
+/// Below this, a title shows too little to recognize: favicons only, as a
+/// tab grows in or shrinks away.
 pub const TITLED_MIN: f32 = 90.;
 
 /// The widths tabs head for.
@@ -49,6 +54,23 @@ pub fn target(room: f32, tabs: usize, gap: f32) -> Target {
     Target {
         active: (room - inactive_tabs * inactive).floor().max(ACTIVE_MIN),
         inactive,
+    }
+}
+
+impl Target {
+    /// For tabs that take only the room they need (the floating toolbar's):
+    /// while inactive tabs are at their widest, the active tab is at its
+    /// narrowest rather than taking the rest. Once they're narrower, the
+    /// tabs fill the room as before.
+    pub fn collapsed(self) -> Self {
+        if self.inactive >= MAX {
+            Target {
+                active: self.active.min(ACTIVE_MIN),
+                ..self
+            }
+        } else {
+            self
+        }
     }
 }
 
@@ -116,6 +138,11 @@ impl Animator {
         }
     }
 
+    /// Whether this frame's widths snap rather than ease.
+    pub fn snaps(&self) -> bool {
+        self.snap
+    }
+
     /// The width to draw tab `id` at, heading for `to`.
     pub fn width(&mut self, id: u64, to: f32, now: Instant) -> f32 {
         let snap = self.snap;
@@ -140,6 +167,18 @@ impl Animator {
             self.closing.push(Closing {
                 before,
                 tween: Tween::new(width, 0., now, motion::CLOSE),
+            });
+        }
+    }
+
+    /// Room after the tabs, `space` wide, that shrinks away as a window
+    /// resizes: what the floating toolbar kept for closed tabs while the
+    /// widths were frozen.
+    pub fn shrink_away(&mut self, space: f32, now: Instant) {
+        if !self.snap && space >= 0.5 {
+            self.closing.push(Closing {
+                before: None,
+                tween: Tween::new(space.round(), 0., now, motion::RESIZE),
             });
         }
     }
@@ -170,6 +209,72 @@ impl Animator {
     }
 }
 
+/// How far the tabs are scrolled, when more than fit. A wheel notch, or the
+/// active tab coming into view, eases there as tabs trade widths; a
+/// touchpad moves them directly, as its fingers do.
+pub struct Scroll {
+    tween: Tween,
+}
+
+impl Default for Scroll {
+    fn default() -> Self {
+        Self {
+            tween: Tween::still(0., Instant::now()),
+        }
+    }
+}
+
+impl Scroll {
+    /// How far to draw the tabs scrolled, in whole pixels, with `overflow`
+    /// pixels of them not fitting now.
+    pub fn offset(&self, overflow: f32, now: Instant) -> f32 {
+        self.tween.value(now).min(overflow.floor()).max(0.)
+    }
+
+    /// Scrolls by `delta`, easing there if `ease`, no further than `limit`:
+    /// how far the tabs scroll once they stop moving.
+    pub fn by(&mut self, delta: f32, ease: bool, limit: f32, now: Instant) {
+        self.go((self.tween.to + delta).clamp(0., limit.max(0.)), ease, now);
+    }
+
+    /// Scrolls just far enough that `start..end` shows in a view `view`
+    /// wide, no further than `limit`.
+    pub fn reveal(&mut self, start: f32, end: f32, view: f32, limit: f32, ease: bool, now: Instant) {
+        let to = self.tween.to;
+        let to = if start < to {
+            start
+        } else if end > to + view {
+            end - view
+        } else {
+            to
+        };
+        self.go(to.clamp(0., limit.max(0.)), ease, now);
+    }
+
+    /// Keeps it within `limit`, as tabs close or the window widens.
+    pub fn limit(&mut self, limit: f32, ease: bool, now: Instant) {
+        if self.tween.to > limit.max(0.) {
+            self.go(limit.max(0.), ease, now);
+        }
+    }
+
+    fn go(&mut self, to: f32, ease: bool, now: Instant) {
+        if to == self.tween.to {
+            return;
+        }
+        self.tween = if ease {
+            Tween::new(self.tween.value(now), to, now, motion::RESIZE)
+        } else {
+            Tween::still(to, now)
+        };
+    }
+
+    /// Whether it's still easing.
+    pub fn moving(&self, now: Instant) -> bool {
+        !self.tween.done(now)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,13 +290,29 @@ mod tests {
             }
         );
         // Many: they shrink alike, leaving the active tab its narrowest.
-        let many = target(2000., 21, 8.);
-        assert_eq!(many.inactive, ((2000f32 - 160. - 300.) / 20.).floor());
+        let many = target(2000., 11, 8.);
+        assert_eq!(many.inactive, ((2000f32 - 80. - 300.) / 10.).floor());
         assert!(many.active >= ACTIVE_MIN);
-        // Too many: inactive tabs stop at their narrowest.
+        // Too many: inactive tabs stop at their narrowest, and scroll.
         assert_eq!(target(2000., 100, 8.).inactive, MIN);
         // Alone: the active tab takes it all.
         assert_eq!(target(2000., 1, 8.).active, 2000.);
+    }
+
+    #[test]
+    fn collapsed_tabs_take_what_they_need() {
+        // Room to spare: every tab at its widest, the active one too.
+        assert_eq!(
+            target(2000., 3, 8.).collapsed(),
+            Target {
+                active: ACTIVE_MIN,
+                inactive: MAX
+            }
+        );
+        assert_eq!(target(2000., 1, 8.).collapsed().active, ACTIVE_MIN);
+        // Squeezed: they fill the room as before.
+        let many = target(2000., 11, 8.);
+        assert_eq!(many.collapsed(), many);
     }
 
     #[test]
@@ -238,5 +359,45 @@ mod tests {
         let done = start + motion::CLOSE.duration;
         assert_eq!(animator.closing_before(Some(2), done), 0.);
         assert!(!animator.end(&[2], done));
+    }
+
+    #[test]
+    fn scrolls_within_the_tabs() {
+        let start = Instant::now();
+        let done = start + motion::RESIZE.duration;
+        let mut scroll = Scroll::default();
+        // A wheel notch eases; a touchpad moves at once.
+        scroll.by(128., true, 1000., start);
+        assert_eq!(scroll.offset(1000., start), 0.);
+        assert!(scroll.moving(start));
+        assert_eq!(scroll.offset(1000., done), 128.);
+        scroll.by(-28., false, 1000., done);
+        assert_eq!(scroll.offset(1000., done), 100.);
+        // Not past either end.
+        scroll.by(-500., false, 1000., done);
+        assert_eq!(scroll.offset(1000., done), 0.);
+        scroll.by(5000., false, 1000., done);
+        assert_eq!(scroll.offset(1000., done), 1000.);
+        // Nor past what overflows now, while tabs shrink away.
+        assert_eq!(scroll.offset(600., done), 600.);
+        scroll.limit(600., false, done);
+        scroll.by(-100., false, 1000., done);
+        assert_eq!(scroll.offset(1000., done), 500.);
+    }
+
+    #[test]
+    fn reveals_just_enough() {
+        let now = Instant::now();
+        let mut scroll = Scroll::default();
+        scroll.by(400., false, 2000., now);
+        // In view: stays.
+        scroll.reveal(500., 800., 1000., 2000., false, now);
+        assert_eq!(scroll.offset(2000., now), 400.);
+        // Past the end: its end comes to the view's end.
+        scroll.reveal(1300., 1600., 1000., 2000., false, now);
+        assert_eq!(scroll.offset(2000., now), 600.);
+        // Before the start: its start comes to the view's start.
+        scroll.reveal(100., 400., 1000., 2000., false, now);
+        assert_eq!(scroll.offset(2000., now), 100.);
     }
 }

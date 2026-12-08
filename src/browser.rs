@@ -62,6 +62,10 @@ pub(crate) const TAB_PADDING: f32 = 10.;
 /// middle; beside the active tab, its ring takes part of it.
 const TAB_GAP: f32 = 8.;
 
+/// Where tabs go on past an end of their pill, they fade out across its
+/// rounded end, which also shows there are more.
+const TABS_FADE: f32 = toolbar::PILL_HEIGHT / 2.;
+
 /// The line between two inactive tabs.
 const SEPARATOR_WIDTH: f32 = 2.;
 const SEPARATOR_HEIGHT: f32 = 22.;
@@ -69,6 +73,23 @@ const SEPARATOR_HEIGHT: f32 = 22.;
 /// Between the window's edges and the pills, and between pills.
 const TOOLBAR_PADDING: f32 = 10.;
 const PILL_GAP: f32 = 20.;
+
+/// With the toolbar at the bottom, it floats over the page: this far above
+/// the window's bottom edge, and this share of the window's width in from
+/// each side.
+const FLOATING_BOTTOM: f32 = 48.;
+const FLOATING_SIDE: f32 = 0.15;
+
+/// The toolbar's width in a window `window_width` wide. The floating
+/// toolbar's sides are rounded to whole pixels: on a display at scale 1, an
+/// edge between pixels is drawn blurred.
+fn toolbar_width(window_width: f32, at_bottom: bool) -> f32 {
+    if at_bottom {
+        window_width - 2. * (window_width * FLOATING_SIDE).round()
+    } else {
+        window_width
+    }
+}
 
 /// How many closed tabs can be reopened.
 const CLOSED_TABS_KEPT: usize = 25;
@@ -81,10 +102,6 @@ const HOME_URL: &str = "https://www.google.com/";
 
 /// The key of the active tab's hover controls' fade: its id with this bit.
 const ACTIVE_CONTROLS: u64 = 1 << 63;
-
-/// How long the pointer rests on a background tab before Chromium draws it
-/// (see `WebView::set_warm`): long enough to pass over tabs on the way.
-const WARM_AFTER: Duration = Duration::from_millis(100);
 
 /// The suggestions' widest and narrowest, their corners, and their rows'.
 const SUGGESTIONS_MAX_WIDTH: f32 = 1000.;
@@ -129,6 +146,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-d", ToggleBookmark, None),
         KeyBinding::new("f11", ToggleFullscreen, None),
         KeyBinding::new("ctrl-0", ResetZoom, None),
+        // GPUI Kit's window root takes Tab and Shift+Tab to move the focus
+        // between its controls; in a page, they move it between the page's.
+        KeyBinding::new("tab", NoAction, Some(crate::webview::KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(crate::webview::KEY_CONTEXT)),
     ]);
     toolbar::watch(cx);
 }
@@ -148,11 +169,17 @@ struct Tab {
     id: u64,
     /// `None` until the tab first navigates: a new tab has no browser.
     view: Option<Entity<WebView>>,
+    /// The tab (by id) and page a link was opened from into this tab: links
+    /// opened from the same page line up after it in order.
+    opener: Option<(u64, String)>,
     /// The page last recorded in history for this tab.
     visited: Option<String>,
     /// Whether the tab's next page came from the smart search field, which
     /// history counts as typed.
     typed: bool,
+    /// Opened, and not yet in front: shown in the accent's hue
+    /// (`theme::Fresh`) to tell it from the tabs looked at.
+    fresh: bool,
     _subscription: Option<Subscription>,
 }
 
@@ -188,6 +215,22 @@ impl BrowserWindow {
             _observe: observe,
         }
     }
+
+    /// Opens what a later launch of brwsr asked for (`arguments`, URLs or
+    /// searches): each in a tab in front, as a link from another app, or a
+    /// new tab if it gave none, as Chrome opens a window. The window comes
+    /// forward (Omarchy's Hyprland grants that: `focus_on_activate`).
+    pub fn open_launched(&mut self, arguments: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.browser.update(cx, |browser, cx| {
+            if arguments.is_empty() {
+                browser.open_tab(None, window, cx);
+            }
+            for argument in arguments {
+                browser.open_tab(Some(to_url(&argument)), window, cx);
+            }
+        });
+        window.activate_window();
+    }
 }
 
 /// An action handler that runs `f` on the browser.
@@ -214,11 +257,35 @@ impl Render for BrowserWindow {
             .as_ref()
             .map(|shown| (shown.position, shown.menu.clone()));
         let at_bottom = settings::lock().is_on(Toggle::ToolbarAtBottom);
+        let toolbar = (!page_fullscreen).then(|| {
+            browser.clone().cached(
+                StyleRefinement::default()
+                    .w_full()
+                    .h(px(toolbar::HEIGHT))
+                    .flex_none(),
+            )
+        });
+        // Above the page, or floating over its bottom. The page's subsurface
+        // would hide a floating toolbar, so GPUI's renderer reports the page
+        // covered and GPUI draws it instead (see subsurface.rs).
+        let (above, floating) = if at_bottom {
+            let window_width = window.viewport_size().width / px(1.);
+            let side = px((window_width - toolbar_width(window_width, true)) / 2.);
+            let floating = toolbar.map(|toolbar| {
+                div()
+                    .absolute()
+                    .bottom(px(FLOATING_BOTTOM))
+                    .left(side)
+                    .right(side)
+                    .h(px(toolbar::HEIGHT))
+                    .child(toolbar)
+            });
+            (None, floating)
+        } else {
+            (toolbar, None)
+        };
         v_flex()
             .size_full()
-            // The toolbar under the page instead of above it. The page's
-            // subsurface and corners follow its bounds.
-            .when(at_bottom, |this| this.flex_col_reverse())
             .on_action(forward::<NewTab>(browser, |b, window, cx| {
                 b.open_tab(None, window, cx)
             }))
@@ -259,16 +326,7 @@ impl Render for BrowserWindow {
                 b.toggle_bookmark(cx)
             }))
             .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen())
-            .when(!page_fullscreen, |this| {
-                this.child(
-                    browser.clone().cached(
-                        StyleRefinement::default()
-                            .w_full()
-                            .h(px(toolbar::HEIGHT))
-                            .flex_none(),
-                    ),
-                )
-            })
+            .children(above)
             .child(
                 div()
                     .flex_1()
@@ -277,6 +335,7 @@ impl Render for BrowserWindow {
                     .bg(bar)
                     .when_some(page, |this, page| this.child(page)),
             )
+            .children(floating)
             .children(suggestions)
             .when_some(context_menu, |this, (position, menu)| {
                 this.child(deferred(
@@ -312,10 +371,6 @@ pub struct Browser {
     grab_hovered: bool,
     /// The inactive tab under the pointer, whose separators are hidden.
     hovered_tab: Option<usize>,
-    /// The background tab drawn because the pointer rests on it (by id), and
-    /// the wait before it is.
-    warm_tab: Option<u64>,
-    warming: Option<Task<()>>,
     /// The active page is in its fullscreen: the window is fullscreen and
     /// the toolbar hidden (see `PageFullscreen`).
     page_fullscreen: Option<PageFullscreen>,
@@ -336,8 +391,39 @@ pub struct Browser {
     /// Widths kept after a tab was closed with the pointer, until the
     /// pointer leaves the tabs.
     frozen_widths: Option<Target>,
+    /// What the tabs took of the toolbar last time, with the gaps and closed
+    /// tabs' spaces between them; and what the floating toolbar keeps for
+    /// them while widths are frozen.
+    tabs_room: f32,
+    kept_room: Option<f32>,
+    /// How far the tabs are scrolled, when more than fit, and how far they
+    /// can be once they stop moving.
+    tab_scroll: tab_widths::Scroll,
+    scroll_limit: f32,
+    /// The active tab (its id and place) and the room for the tabs when the
+    /// active tab was last scrolled into view; `None` to do so again.
+    revealed: Option<(u64, usize, f32)>,
+    /// The tab a right-click closed last, while a second could bring it back
+    /// (see `right_click_tab`).
+    right_closed: Option<RightClosed>,
+    /// The tab (by id) a click last landed on, and when, while a second
+    /// could make it a double-click (see `double_click`).
+    first_click: Option<(u64, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A tab a right-click closed, where it was, and when.
+struct RightClosed {
+    at: Instant,
+    ix: usize,
+    tab: Tab,
+}
+
+/// How long a click on a tab waits for a second to make it a double-click,
+/// and a right-closed tab's page stays open for it: GPUI's double-click
+/// time on Linux is 400 ms between presses, and a button may be held a
+/// while.
+const DOUBLE_CLICK: Duration = Duration::from_secs(1);
 
 /// What the smart search field suggests while it's edited (see `suggest.rs`).
 #[derive(Default)]
@@ -382,8 +468,6 @@ impl Browser {
             active_hovered: false,
             grab_hovered: false,
             hovered_tab: None,
-            warm_tab: None,
-            warming: None,
             page_fullscreen: None,
             omnibox: Omnibox::default(),
             active_tab_bounds: Rc::default(),
@@ -394,6 +478,13 @@ impl Browser {
             fades: Fades::default(),
             tab_target: tab_widths::target(0., 0, 0.),
             frozen_widths: None,
+            tabs_room: 0.,
+            kept_room: None,
+            tab_scroll: tab_widths::Scroll::default(),
+            scroll_limit: 0.,
+            revealed: None,
+            right_closed: None,
+            first_click: None,
             _subscriptions: subscriptions,
         };
         // `browser [url or search]...` opens a tab for each, the first one
@@ -432,15 +523,23 @@ impl Browser {
         self.activate(ix, window, cx);
     }
 
-    /// Opens `url` in a new tab directly after the active one, which stays in
-    /// front: for a link right-clicked, Ctrl+clicked or middle-clicked. Each
-    /// goes right next to the active tab, so the newest is the nearest.
+    /// Opens `url` in a new tab after the active one, which stays in front:
+    /// for a link right-clicked, Ctrl+clicked or middle-clicked. Links opened
+    /// from the same page line up after the active tab in the order they
+    /// were opened; from another page, they start a new line directly after
+    /// it.
     fn open_link_tab(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.is_empty() {
+        let Some(tab) = self.tabs.get(self.active) else {
             return;
+        };
+        let page = tab.view.as_ref().map(|view| view.read(cx).url()).unwrap_or_default();
+        let opener = (tab.id, page_of(&page));
+        let mut ix = self.active + 1;
+        while self.tabs.get(ix).is_some_and(|tab| tab.opener.as_ref() == Some(&opener)) {
+            ix += 1;
         }
-        let ix = self.active + 1;
         self.insert_tab(ix);
+        self.tabs[ix].opener = Some(opener);
         let view = self.create_view(ix, &url, window, cx);
         view.update(cx, |view, _| view.set_hidden(true));
         cx.notify();
@@ -454,15 +553,17 @@ impl Browser {
             Tab {
                 id: self.next_tab_id,
                 view: None,
+                opener: None,
                 visited: None,
                 typed: false,
+                fresh: true,
                 _subscription: None,
             },
         );
     }
 
     /// Opens a copy of tab `ix` directly after it, at the page it shows, for
-    /// a tab right-clicked. The active tab stays in front, as for a link
+    /// a tab double-clicked. The active tab stays in front, as for a link
     /// right-clicked. The copy starts without the tab's back and forward
     /// history, which CEF can't copy. A tab without a page has nothing to copy.
     fn duplicate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -553,38 +654,6 @@ impl Browser {
         view
     }
 
-    /// The pointer rests on background tab `ix`, or on none: Chromium draws
-    /// that tab after `WARM_AFTER`, and stops drawing the one before.
-    fn warm(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let id = ix
-            .filter(|&ix| ix != self.active)
-            .and_then(|ix| self.tabs.get(ix))
-            .filter(|tab| tab.view.is_some())
-            .map(|tab| tab.id);
-        if id == self.warm_tab {
-            return;
-        }
-        self.warming = None;
-        if let Some(view) = self.warm_tab.take().and_then(|id| self.view_of(id)) {
-            view.update(cx, |view, _| view.set_warm(false, window));
-        }
-        let Some(id) = id else { return };
-        self.warm_tab = Some(id);
-        self.warming = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(WARM_AFTER).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(view) = this.view_of(id) {
-                    view.update(cx, |view, _| view.set_warm(true, window));
-                }
-            });
-        }));
-    }
-
-    /// The page of the tab with this id, if it has one.
-    fn view_of(&self, id: u64) -> Option<Entity<WebView>> {
-        self.tabs.iter().find(|tab| tab.id == id)?.view.clone()
-    }
-
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
@@ -595,14 +664,6 @@ impl Browser {
             && let Some(view) = self.active_view()
         {
             view.read(cx).exit_fullscreen();
-        }
-        // The warm tab is shown now, or it goes back to being hidden.
-        self.warming = None;
-        if let Some(id) = self.warm_tab.take()
-            && self.tabs[ix].id != id
-            && let Some(view) = self.view_of(id)
-        {
-            view.update(cx, |view, _| view.set_warm(false, window));
         }
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(view) = &tab.view {
@@ -626,6 +687,8 @@ impl Browser {
     /// Focuses the smart search field with the URL selected, to type over.
     fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = false;
+        // The field may be scrolled out of sight.
+        self.revealed = None;
         self.address.update(cx, |state, cx| state.focus(window, cx));
         self.sync_address(window, cx);
         self.address
@@ -712,7 +775,23 @@ impl Browser {
 
     /// What tab `ix` shows before its title (see `TabIcon`).
     fn tab_icon(&self, ix: usize, cx: &App) -> TabIcon {
-        TabIcon(self.tabs[ix].view.as_ref().and_then(|view| view.read(cx).favicon()))
+        let Some(view) = self.tabs[ix].view.as_ref().map(|view| view.read(cx)) else {
+            return TabIcon::None;
+        };
+        let url = view.url();
+        let page = [
+            (pages::SETTINGS_URL, Icon::Settings),
+            (pages::DOWNLOADS_URL, Icon::Downloads),
+            (pages::HISTORY_URL, Icon::History),
+            (pages::BOOKMARKS_URL, Icon::Bookmarks),
+        ]
+        .into_iter()
+        .find(|(page, _)| url.starts_with(page));
+        match (page, view.favicon()) {
+            (Some((_, glyph)), _) => TabIcon::Button(glyph),
+            (None, Some(favicon)) => TabIcon::Favicon(favicon),
+            (None, None) => TabIcon::None,
+        }
     }
 
     /// Whether inactive tab `ix` shows a speaker beside its icon: its page
@@ -735,26 +814,21 @@ impl Browser {
     }
 
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_tab(ix, window, cx);
+    }
+
+    /// Closes tab `ix` as `close_tab` does, but hands the tab back, its page
+    /// still open, rather than dropping it. `None` where it closed the
+    /// window, as the last tab.
+    fn take_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<Tab> {
         if ix >= self.tabs.len() {
-            return;
+            return None;
         }
-        let tab = self.tabs.remove(ix);
-        self.hovered_tab = None;
-        let now = Instant::now();
-        if let Some(width) = self.tab_widths.current(tab.id, now) {
-            let before = self.tabs.get(ix).map(|tab| tab.id);
-            self.tab_widths.closed(tab.id, width + TAB_GAP, before, now);
-        }
-        if let Some(url) = tab.view.map(|view| view.read(cx).url()).filter(|url| !url.is_empty()) {
-            if self.closed.len() == CLOSED_TABS_KEPT {
-                self.closed.remove(0);
-            }
-            self.closed.push((ix, url));
-        }
+        let tab = self.remove_tab(ix, cx);
         if self.tabs.is_empty() {
             // Like Safari: closing the last tab closes the window.
             window.remove_window();
-            return;
+            return None;
         }
         let active = if ix < self.active || self.active == self.tabs.len() {
             self.active - 1
@@ -762,6 +836,164 @@ impl Browser {
             self.active
         };
         self.activate(active, window, cx);
+        Some(tab)
+    }
+
+    /// A tab right-clicked closes. Its page stays open, hidden and muted,
+    /// for a double-click's time: a second right-click then, on whichever
+    /// tab slid into its place, brings it back as it was and closes the
+    /// others instead (`keep_right_closed`). Waiting that long to close it
+    /// would make every close lag.
+    fn right_click_tab(&mut self, ix: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.click_count() {
+            1 => {}
+            2 => {
+                self.keep_right_closed(window, cx);
+                return;
+            }
+            _ => return,
+        }
+        self.freeze_tab_widths();
+        let Some(tab) = self.take_tab(ix, window, cx) else {
+            return;
+        };
+        if let Some(view) = &tab.view {
+            view.update(cx, |view, _| {
+                view.set_hidden(true);
+                view.set_muted(true);
+            });
+        }
+        let at = Instant::now();
+        self.right_closed = Some(RightClosed { at, ix, tab });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DOUBLE_CLICK).await;
+            this.update(cx, |this, _| {
+                if this.right_closed.as_ref().is_some_and(|closed| closed.at == at) {
+                    this.right_closed = None;
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A right double-click's second click, anywhere on the tabs: puts back
+    /// the tab the first closed and closes every other. Returns whether
+    /// there was such a tab.
+    fn keep_right_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(RightClosed { ix, tab, .. }) = self.right_closed.take() else {
+            return false;
+        };
+        if let Some(view) = &tab.view {
+            // Back, so not to reopen.
+            let url = view.read(cx).url();
+            if self.closed.last().is_some_and(|(at, closed)| *at == ix && *closed == url) {
+                self.closed.pop();
+            }
+            view.update(cx, |view, _| view.set_muted(false));
+        }
+        let ix = ix.min(self.tabs.len());
+        self.tabs.insert(ix, tab);
+        if ix <= self.active {
+            self.active += 1;
+        }
+        self.close_other_tabs(ix, window, cx);
+        true
+    }
+
+    /// Notes a click on tab `ix` that a second could make a double-click.
+    fn first_click(&mut self, ix: usize) {
+        self.first_click = self.tabs.get(ix).map(|tab| (tab.id, Instant::now()));
+    }
+
+    /// A double-click's second click, anywhere on the tabs: the tab the
+    /// first landed on is copied, after it, and the page takes the focus
+    /// back from the field the first click focused. The tab may have moved
+    /// from under the pointer since, as a tab made active widens, so the
+    /// second click doesn't say which. Returns whether it was such a click.
+    fn double_click(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if event.click_count() != 2 {
+            return false;
+        }
+        let Some((id, at)) = self.first_click.take() else {
+            return false;
+        };
+        let Some(ix) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return false;
+        };
+        if at.elapsed() > DOUBLE_CLICK {
+            return false;
+        }
+        self.duplicate_tab(ix, window, cx);
+        if let Some(view) = self.active_view() {
+            let page = view.read(cx).focus_handle();
+            window.focus(&page, cx);
+        }
+        true
+    }
+
+    /// Closes every tab but `keep`, which becomes the active tab: for a tab
+    /// right double-clicked, or its close button right-clicked. Ctrl+Shift+T
+    /// reopens them one by one, each where it was.
+    fn close_other_tabs(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if keep >= self.tabs.len() || self.tabs.len() == 1 {
+            return;
+        }
+        // From the end, so that reopening them in turn puts each back in its
+        // place.
+        for ix in (0..self.tabs.len()).rev() {
+            if ix != keep {
+                drop(self.remove_tab(ix, cx));
+            }
+        }
+        // The kept tab takes the room at once rather than keeping its width
+        // under the pointer.
+        self.frozen_widths = None;
+        self.active = 0;
+        self.activate(0, window, cx);
+    }
+
+    /// Takes tab `ix` out of the strip, its space shrinking away, and keeps
+    /// its page to reopen.
+    fn remove_tab(&mut self, ix: usize, cx: &mut Context<Self>) -> Tab {
+        let tab = self.tabs.remove(ix);
+        self.hovered_tab = None;
+        let now = Instant::now();
+        if let Some(width) = self.tab_widths.current(tab.id, now) {
+            let before = self.tabs.get(ix).map(|tab| tab.id);
+            self.tab_widths.closed(tab.id, width + TAB_GAP, before, now);
+        }
+        if let Some(url) = tab.view.as_ref().map(|view| view.read(cx).url()).filter(|url| !url.is_empty()) {
+            if self.closed.len() == CLOSED_TABS_KEPT {
+                self.closed.remove(0);
+            }
+            self.closed.push((ix, url));
+        }
+        tab
+    }
+
+    /// Scrolls the tabs, when more than fit, by the wheel or a touchpad.
+    /// A vertical wheel moves them sideways, a notch by a tab.
+    fn scroll_tabs(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.scroll_limit <= 0. {
+            return;
+        }
+        let larger = |x: f32, y: f32| if x.abs() > y.abs() { x } else { y };
+        let (delta, ease) = match event.delta {
+            ScrollDelta::Pixels(delta) => (larger(delta.x / px(1.), delta.y / px(1.)), false),
+            // GPUI counts a notch as 3 lines.
+            ScrollDelta::Lines(lines) => {
+                let pitch = self.frozen_widths.unwrap_or(self.tab_target).inactive + TAB_GAP;
+                (larger(lines.x, lines.y) / 3. * pitch, !cx.reduce_motion())
+            }
+        };
+        if delta == 0. {
+            return;
+        }
+        // Down (or the content pushed left) shows the tabs further right.
+        self.tab_scroll.by(-delta, ease, self.scroll_limit, Instant::now());
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// Keeps the tabs' widths until the pointer leaves them, so closing one
@@ -869,14 +1101,18 @@ impl Browser {
         true
     }
 
-    fn active_url(&self, cx: &App) -> Option<String> {
+    /// The active tab's page, if it can be bookmarked: brwsr's own pages
+    /// (history, bookmarks, downloads, settings) have their buttons, and
+    /// can't.
+    fn bookmarkable_url(&self, cx: &App) -> Option<String> {
+        let own = format!("{}://", pages::SCHEME);
         self.active_view()
             .map(|view| view.read(cx).url())
-            .filter(|url| !url.is_empty())
+            .filter(|url| !url.is_empty() && !url.starts_with(&own))
     }
 
     fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
-        if let Some(url) = self.active_url(cx) {
+        if let Some(url) = self.bookmarkable_url(cx) {
             let title = self.active_view().map(|view| view.read(cx).title()).unwrap_or_default();
             library::lock().toggle_bookmark(&url, &title);
         }
@@ -1174,7 +1410,7 @@ impl Browser {
                 .rounded(px(SUGGESTION_RADIUS))
                 .cursor_pointer()
                 .when(selected, |this| {
-                    this.bg(look.tab).text_color(look.text_strong).shadow(active_tab_shadow())
+                    this.bg(look.tab).text_color(look.text_strong).shadow(toolbar::elevation_1())
                 })
                 .when(!selected, |this| {
                     let (hover, strong) = (look.hover, look.text_strong);
@@ -1346,7 +1582,7 @@ impl Browser {
         let strong = focused || self.active_hovered || self.grab_hovered;
         let text = if strong { look.text_strong } else { look.text };
         let accent = look.accent;
-        let url = self.active_url(cx);
+        let url = self.bookmarkable_url(cx);
         let bookmarked = url.as_ref().is_some_and(|url| library::lock().is_bookmarked(url));
         let bookmark = div()
             .id("bookmark")
@@ -1362,19 +1598,17 @@ impl Browser {
                     },
                     toolbar::TAB_ICON,
                 )
-                .text_color(match (url.is_some(), bookmarked) {
-                    (false, _) => look.disabled,
-                    (true, true) => accent,
-                    (true, false) => text,
-                })
-                .when(url.is_some(), |this| {
-                    this.group_hover("bookmark", |style| style.text_color(accent))
-                }),
+                .text_color(if bookmarked { accent } else { text })
+                .group_hover("bookmark", |style| style.text_color(accent)),
             )
-            .when(url.is_some(), |this| {
-                this.cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_bookmark(cx)))
-            });
+            .cursor_pointer()
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if !this.double_click(event, window, cx) {
+                    this.first_click = None;
+                    this.toggle_bookmark(cx);
+                }
+            }));
         let active = self.active;
         // Unless it's being edited, the field's title is cut short with an
         // ellipsis, as inactive tabs' are: shown over the field, which keeps
@@ -1383,9 +1617,14 @@ impl Browser {
             .then(|| self.address.read(cx).value().to_string())
             .filter(|title| !title.is_empty());
         // Shown while the tab is hovered (`controls` is their opacity), where
-        // the settings show them.
+        // the settings show them. A new tab and brwsr's own pages have no
+        // bookmark button, as they can't be bookmarked.
         let close_opacity = if shown.close_tab { controls } else { 0. };
-        let bookmark_opacity = if shown.bookmark_tab { controls } else { 0. };
+        let bookmark_opacity = if shown.bookmark_tab && url.is_some() {
+            controls
+        } else {
+            0.
+        };
         let close = div()
             .id("close-active-tab")
             .group("close-active-tab")
@@ -1401,9 +1640,21 @@ impl Browser {
                     .text_color(text)
                     .group_hover("close-active-tab", |style| style.text_color(accent)),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.freeze_tab_widths();
-                this.close_tab(active, window, cx)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if !this.double_click(event, window, cx) {
+                    this.first_click = None;
+                    this.freeze_tab_widths();
+                    this.close_tab(active, window, cx);
+                }
+            }))
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.is_right_click() {
+                    cx.stop_propagation();
+                    if !(event.click_count() == 2 && this.keep_right_closed(window, cx)) {
+                        this.close_other_tabs(active, window, cx);
+                    }
+                }
             }));
         let ix = self.active;
         let grab = (!self.editing).then(|| {
@@ -1417,6 +1668,10 @@ impl Browser {
                 // arrow as over inactive tabs, not the field's text cursor.
                 .occlude()
                 .cursor_default()
+                // Hidden from the pointer, the tabs' pill gets no wheel here.
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                    this.scroll_tabs(event, cx)
+                }))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     if this.grab_hovered != *hovered {
                         this.grab_hovered = *hovered;
@@ -1426,13 +1681,17 @@ impl Browser {
                 .on_drag(self.dragged_tab(ix, look, cx), |tab, offset, _, cx| {
                     cx.new(|_| tab.grabbed_at(offset))
                 })
-                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                    this.click_address(event, window, cx)
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if !this.double_click(event, window, cx) {
+                        this.click_address(event, window, cx);
+                        this.first_click(ix);
+                    }
                 }))
                 .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.is_right_click() {
                         cx.stop_propagation();
-                        this.duplicate_tab(ix, window, cx);
+                        this.right_click_tab(ix, event, window, cx);
                     }
                 }))
         });
@@ -1444,7 +1703,7 @@ impl Browser {
             .h_full()
             .rounded(px(TAB_RADIUS))
             .bg(look.tab)
-            .shadow(active_tab_shadow())
+            .shadow(toolbar::elevation_1())
             .child({
                 // Suggestions follow the tab: once it moved, the window
                 // draws them again.
@@ -1487,9 +1746,19 @@ impl Browser {
                 })
             })
             .on_drag_move(cx.listener(move |this, event, _, cx| this.drag_over_tab(ix, event, cx)))
+            // Its ends; the field has the grab area.
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if !this.editing {
+                    cx.stop_propagation();
+                    if !this.double_click(event, window, cx) {
+                        this.first_click(ix);
+                    }
+                }
+            }))
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_right_click() && !this.editing {
-                    this.duplicate_tab(ix, window, cx);
+                    cx.stop_propagation();
+                    this.right_click_tab(ix, event, window, cx);
                 }
             }))
             .child(
@@ -1593,10 +1862,15 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = &self.tabs[ix];
-        let (hover, strong, accent) = (look.hover, look.text_strong, look.accent);
+        let accent = look.accent;
+        let (text, strong, hover) = if tab.fresh {
+            (look.fresh.text, look.fresh.text_strong, look.fresh.hover)
+        } else {
+            (look.text, look.text_strong, look.hover)
+        };
         let narrow = width < tab_widths::TITLED_MIN;
         let tab_group = SharedString::from(format!("tab-{ix}"));
-        let title_color = TitleColor::hovered(look.text, tab_group.clone(), strong);
+        let title_color = TitleColor::hovered(text, tab_group.clone(), strong);
         let base = div()
             .id(("tab", ix))
             .group(tab_group)
@@ -1609,9 +1883,9 @@ impl Browser {
             // The arrow; the hand only over its close button, as over
             // every button.
             .cursor_default()
-            .text_color(look.text)
+            .text_color(text)
             .hover(move |style| style.bg(hover).text_color(strong))
-            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let now = match (*hovered, this.hovered_tab) {
                     (true, _) => Some(ix),
                     (false, Some(was)) if was == ix => None,
@@ -1619,14 +1893,20 @@ impl Browser {
                 };
                 if now != this.hovered_tab {
                     this.hovered_tab = now;
-                    this.warm(now, window, cx);
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if !this.double_click(event, window, cx) {
+                    this.activate(ix, window, cx);
+                    this.first_click(ix);
+                }
+            }))
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_right_click() {
-                    this.duplicate_tab(ix, window, cx);
+                    cx.stop_propagation();
+                    this.right_click_tab(ix, event, window, cx);
                 }
             }))
             .on_mouse_down(
@@ -1691,16 +1971,33 @@ impl Browser {
                                             // isn't hovered; the accent over
                                             // the button, as on the active tab.
                                             icon(Icon::Close, toolbar::TAB_ICON)
-                                                .text_color(look.text)
+                                                .text_color(text)
                                                 .group_hover(close_group, move |style| {
                                                     style.text_color(accent)
                                                 }),
                                         )
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.freeze_tab_widths();
-                                            this.close_tab(ix, window, cx)
-                                        })),
+                                        .on_click(cx.listener(
+                                            move |this, event: &ClickEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                if !this.double_click(event, window, cx) {
+                                                    this.first_click = None;
+                                                    this.freeze_tab_widths();
+                                                    this.close_tab(ix, window, cx);
+                                                }
+                                            },
+                                        ))
+                                        .on_aux_click(cx.listener(
+                                            move |this, event: &ClickEvent, window, cx| {
+                                                if event.is_right_click() {
+                                                    cx.stop_propagation();
+                                                    if !(event.click_count() == 2
+                                                        && this.keep_right_closed(window, cx))
+                                                    {
+                                                        this.close_other_tabs(ix, window, cx);
+                                                    }
+                                                }
+                                            },
+                                        )),
                                 )
                             }),
                     )
@@ -1712,9 +2009,14 @@ impl Browser {
 }
 
 /// What a tab shows before its title: its page's favicon, or a dotted circle
-/// while it has none (or no page yet).
+/// while it has none (or no page yet). brwsr's own pages (settings,
+/// downloads, history, bookmarks) show their toolbar buttons' icons.
 #[derive(Clone)]
-struct TabIcon(Option<Arc<RenderImage>>);
+enum TabIcon {
+    Favicon(Arc<RenderImage>),
+    Button(Icon),
+    None,
+}
 
 impl TabIcon {
     /// Centered in a slot as big as the tab's other icons. With
@@ -1727,11 +2029,12 @@ impl TabIcon {
             .items_center()
             .justify_center()
             .size(px(toolbar::TAB_ICON))
-            .child(match &self.0 {
-                Some(image) => img(ImageSource::Render(image.clone()))
+            .child(match self {
+                TabIcon::Favicon(image) => img(ImageSource::Render(image.clone()))
                     .size(px(toolbar::FAVICON))
                     .into_any_element(),
-                None => color
+                TabIcon::Button(glyph) => color.paint(icon(*glyph, toolbar::TAB_ICON)).into_any_element(),
+                TabIcon::None => color
                     .paint(icon(Icon::NoFavicon, toolbar::TAB_ICON))
                     .into_any_element(),
             })
@@ -1846,19 +2149,54 @@ impl Render for DraggedTab {
     }
 }
 
-/// Lifts the active tab off its pill a little: shadows evenly all round, not
-/// offset, and crisp: they darken the first pixel around the tab by about
-/// 6%, the second by 1%, and leave the rest of `TAB_INSET` (blur radii are
-/// Gaussian sigmas).
-fn active_tab_shadow() -> Vec<BoxShadow> {
-    let shadow = |alpha, blur| BoxShadow {
-        color: hsla(0., 0., 0., alpha),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(blur),
-        spread_radius: px(0.),
-        inset: false,
+/// Over the tabs' pill while more tabs than fit scroll. At each end with
+/// tabs past it, they fade out across the pill's rounded end, the fade
+/// coming in as they scroll away from it. Around the pill, the toolbar's
+/// color covers the square corners the pill clips to, where a tab scrolled
+/// under an end would show outside its curve.
+fn tab_fades(scroll: f32, overflow: f32, look: &Look) -> Vec<Div> {
+    let radius = toolbar::PILL_HEIGHT / 2.;
+    // Solid over the pill's padding, then fading.
+    let solid = TAB_INSET / TABS_FADE;
+    let (pill, clear) = (look.pill, look.pill.opacity(0.));
+    let end = |opacity: f32| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(TABS_FADE))
+            .opacity(opacity.clamp(0., 1.))
     };
-    vec![shadow(0.13, 1.), shadow(0.14, 0.5)]
+    vec![
+        end(scroll / TABS_FADE)
+            .left_0()
+            .rounded_l(px(radius))
+            .bg(linear_gradient(90., linear_color_stop(pill, solid), linear_color_stop(clear, 1.))),
+        end((overflow - scroll) / TABS_FADE)
+            .right_0()
+            .rounded_r(px(radius))
+            .bg(linear_gradient(90., linear_color_stop(clear, 0.), linear_color_stop(pill, 1. - solid))),
+        div()
+            .absolute()
+            .top(px(-radius))
+            .bottom(px(-radius))
+            .left(px(-radius))
+            .right(px(-radius))
+            .rounded(px(2. * radius))
+            .border(px(radius))
+            .border_color(look.bar),
+    ]
+}
+
+/// `url` without its fragment: following a link within a page stays on it.
+fn page_of(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(mut url) => {
+            url.set_fragment(None);
+            url.into()
+        }
+        Err(_) => url.to_string(),
+    }
 }
 
 /// The gap between tabs `left` and `right`. Between two inactive tabs, a
@@ -1896,6 +2234,11 @@ fn tab_gap(
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
+        // The tab in front has been seen, however it got there: tabs opened
+        // together are each made active in turn, without being drawn.
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.fresh = false;
+        }
         // A download ending redraws the windows (see `toolbar::changed`).
         if !self.parked.is_empty() {
             let downloads = downloads::lock();
@@ -1920,10 +2263,12 @@ impl Render for Browser {
                 (view.can_go_back(), view.can_go_forward(), view.is_loading())
             })
             .unwrap_or_default();
+        let at_bottom = settings::lock().is_on(Toggle::ToolbarAtBottom);
         let shown = Shown::read();
         let (left, right) = (shown.left(), shown.right());
         // Inactive tabs share what the active tab leaves of the middle pill.
-        let middle = window.viewport_size().width / px(1.)
+        let widest = toolbar_width(window.viewport_size().width / px(1.), at_bottom);
+        let middle = widest
             - 2. * TOOLBAR_PADDING
             - toolbar::pill_width(left)
             - toolbar::pill_width(right)
@@ -1931,22 +2276,37 @@ impl Render for Browser {
             - 2. * TAB_INSET;
         let now = Instant::now();
         self.tab_target = tab_widths::target(middle, self.tabs.len(), TAB_GAP);
+        // The floating toolbar is only as wide as its tabs need.
+        if at_bottom {
+            self.tab_target = self.tab_target.collapsed();
+        }
         let target = self.frozen_widths.unwrap_or(self.tab_target);
         self.tab_widths.begin(middle, cx.reduce_motion());
         self.fades.begin(cx.reduce_motion());
+        // The room the floating toolbar kept while widths were frozen
+        // shrinks away once they aren't.
+        if self.frozen_widths.is_none()
+            && let Some(kept) = self.kept_room.take()
+        {
+            self.tab_widths.shrink_away(kept - self.tabs_room, now);
+        }
         // The space closed tabs leave, shrinking away.
         let closing = |space: f32| {
             (space > 0.).then(|| div().flex_none().w(px(space)).into_any_element())
         };
         let mut tabs = Vec::with_capacity(self.tabs.len() * 2 + 1);
+        let mut tabs_room = 0.;
         for ix in 0..self.tabs.len() {
             let id = self.tabs[ix].id;
             if ix > 0 {
                 tabs.push(tab_gap(self.active, self.hovered_tab, ix - 1, ix, &look).into_any_element());
+                tabs_room += TAB_GAP;
             }
-            tabs.extend(closing(self.tab_widths.closing_before(Some(id), now)));
+            let space = self.tab_widths.closing_before(Some(id), now);
+            tabs.extend(closing(space));
             let to = if ix == self.active { target.active } else { target.inactive };
             let width = self.tab_widths.width(id, to, now);
+            tabs_room += space + width;
             tabs.push(if ix == self.active {
                 let hovered = self.active_hovered || self.grab_hovered;
                 let controls = self.fades.opacity(id | ACTIVE_CONTROLS, hovered, now);
@@ -1958,18 +2318,54 @@ impl Render for Browser {
                 self.render_tab(ix, width, close, &look, cx)
             });
         }
-        tabs.extend(closing(self.tab_widths.closing_before(None, now)));
+        let space = self.tab_widths.closing_before(None, now);
+        tabs.extend(closing(space));
+        tabs_room += space;
         let ids: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
         let resizing = self.tab_widths.end(&ids, now);
         let fading = self.fades.end(now);
-        if resizing || fading {
+        // More tabs than fit scroll, as far as the widths they're heading
+        // for allow. The active tab comes into view when another tab becomes
+        // active, it moves, or the room changes.
+        let pitch = target.inactive + TAB_GAP;
+        let content = target.active + self.tabs.len().saturating_sub(1) as f32 * pitch;
+        let limit = (content - middle).max(0.);
+        let ease = !self.tab_widths.snaps();
+        self.tab_scroll.limit(limit, ease, now);
+        if let Some(tab) = self.tabs.get(self.active) {
+            let revealed = Some((tab.id, self.active, middle));
+            if self.revealed != revealed {
+                self.revealed = revealed;
+                // Clear of the fades at the ends.
+                let start = self.active as f32 * pitch - TABS_FADE;
+                let end = start + target.active + 2. * TABS_FADE;
+                self.tab_scroll.reveal(start, end, middle, limit, ease, now);
+            }
+        }
+        self.scroll_limit = limit;
+        let overflow = (tabs_room - middle).max(0.);
+        let scroll = self.tab_scroll.offset(overflow, now);
+        if resizing || fading || self.tab_scroll.moving(now) {
             window.request_animation_frame();
         }
+        // The floating toolbar's width: what its tabs take, up to the widest
+        // it gets. While widths are frozen it keeps the room the tabs had
+        // before the close, so the next tab slides under the pointer, as in
+        // the full-width toolbar, rather than the toolbar narrowing around it.
+        let floating = at_bottom.then(|| {
+            let room = if self.frozen_widths.is_some() {
+                let kept = *self.kept_room.get_or_insert(self.tabs_room.max(tabs_room));
+                kept.max(tabs_room)
+            } else {
+                tabs_room
+            };
+            (widest - middle + room).min(widest)
+        });
+        self.tabs_room = tabs_room;
 
-        div()
+        let row = div()
             .flex()
             .items_center()
-            .size_full()
             .px(px(TOOLBAR_PADDING))
             .gap(px(PILL_GAP))
             .bg(look.bar)
@@ -1977,7 +2373,7 @@ impl Render for Browser {
             .text_size(toolbar::text_size(&look))
             .when(left > 0, |this| {
                 this.child(
-                    pill(&look)
+                    pill()
                         .px(px(toolbar::PILL_PADDING))
                         .gap(px(toolbar::PILL_PADDING))
                         .when(shown.back, |this| {
@@ -2017,8 +2413,9 @@ impl Render for Browser {
                 )
             })
             .child(
-                pill(&look)
+                pill()
                     .id("tabs")
+                    .bg(look.pill)
                     .flex_1()
                     .min_w_0()
                     .p(px(TAB_INSET))
@@ -2029,10 +2426,32 @@ impl Render for Browser {
                             cx.notify();
                         }
                     }))
-                    .children(tabs),
+                    // A double-click's second click may land between the tabs
+                    // as they move (see `double_click`, `right_click_tab`).
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        this.double_click(event, window, cx);
+                    }))
+                    .on_aux_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        if event.is_right_click() && event.click_count() == 2 {
+                            this.keep_right_closed(window, cx);
+                        }
+                    }))
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        this.scroll_tabs(event, cx)
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h_full()
+                            .ml(px(-scroll))
+                            .children(tabs),
+                    )
+                    .when(overflow > 0., |this| this.children(tab_fades(scroll, overflow, &look))),
             )
             .child(
-                pill(&look)
+                pill()
                     .px(px(toolbar::PILL_PADDING))
                     .gap(px(toolbar::PILL_PADDING))
                     .when(shown.new_tab, |this| {
@@ -2067,7 +2486,27 @@ impl Render for Browser {
                             this.show_page(pages::SETTINGS_URL, window, cx)
                         }),
                     )),
-            )
+            );
+        match floating {
+            // Centered in the room it has, fully rounded: its pills, as far
+            // in from its edges on all sides, follow its curve. Lifted off
+            // the page by its shadow; the page beside it takes the pointer.
+            Some(width) => div()
+                .flex()
+                .justify_center()
+                .size_full()
+                .child(
+                    row
+                        .flex_none()
+                        .w(px(width))
+                        .h_full()
+                        .rounded(px(toolbar::HEIGHT / 2.))
+                        .shadow(toolbar::elevation_5())
+                        .occlude(),
+                )
+                .into_any_element(),
+            None => row.size_full().into_any_element(),
+        }
     }
 }
 

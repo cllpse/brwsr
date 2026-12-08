@@ -1,9 +1,10 @@
 //! The toolbar's pieces: on the left back, forward and reload; in the
 //! middle the tabs; on the right new tab, downloads, bookmarks, history and
-//! settings, each group in a pill. All but settings can be hidden (see
-//! `settings.rs`). This module holds the icons (`assets/icons`, Material
-//! Symbols) and the shared pieces; `browser.rs` lays them out, and the
-//! colors and font come from the desktop's theme (`theme.rs`).
+//! settings, each group in a pill, of which only the tabs' is filled. All
+//! but settings can be hidden (see `settings.rs`). This module holds the
+//! icons (`assets/icons`, Material Symbols) and the shared pieces;
+//! `browser.rs` lays them out, and the colors and font come from the
+//! desktop's theme (`theme.rs`).
 //!
 //! Sizes are a 56 px high design at 1.25×, each rounded to a whole pixel:
 //! on a display at scale 1, an edge between pixels is drawn blurred. The
@@ -173,21 +174,54 @@ impl AssetSource for Assets {
     }
 }
 
-/// A fully rounded group of controls.
-pub fn pill(look: &Look) -> Div {
+/// A fully rounded group of controls, unfilled: only the tabs' pill takes
+/// the pill color, the buttons sit on the toolbar.
+pub fn pill() -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
         .h(px(PILL_HEIGHT))
         .rounded(px(PILL_HEIGHT / 2.))
-        .bg(look.pill)
+}
+
+/// Material 3's elevation level 1 at a quarter strength, under the active
+/// tab: lifts it off its pill. See `elevation`.
+pub fn elevation_1() -> Vec<BoxShadow> {
+    elevation((1., 2.), (1., 3., 1.), 0.25)
+}
+
+/// Material 3's elevation level 5 at half strength, under the floating
+/// toolbar. See `elevation`.
+pub fn elevation_5() -> Vec<BoxShadow> {
+    elevation((4., 4.), (8., 12., 6.), 0.5)
+}
+
+/// A Material 3 elevation, as Material's own components draw it: a key
+/// shadow (`key`: y and blur, black at 30%) over an ambient one (`ambient`:
+/// y, blur and spread, black at 15%), their opacities scaled by `strength`.
+/// Those are CSS blurs; GPUI's blur radius is the Gaussian's sigma, half of
+/// one.
+fn elevation(key: (f32, f32), ambient: (f32, f32, f32), strength: f32) -> Vec<BoxShadow> {
+    let shadow = |y: f32, blur: f32, spread: f32, alpha: f32| BoxShadow {
+        color: hsla(0., 0., 0., alpha * strength),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur / 2.),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    vec![
+        shadow(ambient.0, ambient.1, ambient.2, 0.15),
+        shadow(key.0, key.1, 0., 0.3),
+    ]
 }
 
 /// A round button with an icon. Disabled buttons are dimmed and
-/// don't react to the pointer; give enabled ones an `on_click`.
+/// don't react to the pointer; give enabled ones an `on_click`. On the
+/// toolbar itself, not in a filled pill, a hovered button takes the pill
+/// color: a step down from the hover color the tabs take on their pill.
 pub fn icon_button(id: &'static str, glyph: Icon, enabled: bool, look: &Look) -> Stateful<Div> {
-    let (hover, strong) = (look.hover, look.text_strong);
+    let (hover, strong) = (look.pill, look.text_strong);
     div()
         .id(id)
         .group(id)

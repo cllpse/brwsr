@@ -111,9 +111,13 @@ pub struct WebView {
     stale_images: Vec<Arc<RenderImage>>,
     /// Size of the shown frame, so a resize doesn't stretch it.
     frame_size: Option<Size<Pixels>>,
+    /// A background tab (`set_hidden`).
     hidden: bool,
-    /// Hidden, but drawn by Chromium all the same (see `warm`).
-    warm: bool,
+    /// The window isn't shown: Hyprland suspended it, on a workspace not
+    /// shown or behind a fullscreen window.
+    window_hidden: bool,
+    /// Whether Chromium was last told the page is hidden.
+    told_hidden: bool,
     /// The page is in its fullscreen (the Fullscreen API).
     fullscreen: bool,
     /// The frame rate CEF was last given (see `frame_rate.rs`), and the same
@@ -142,7 +146,10 @@ fn on_occlusion_change(id: ImageId, covered: bool) {
     {
         page.set_covered(covered);
         // GPUI draws the page now, or stops drawing it under the subsurface.
+        // Woken, as a page at rest sends nothing that would redraw it, and
+        // the floating toolbar would stay under the subsurface.
         state.new_frame = true;
+        crate::client::wake_inbox();
     }
 }
 
@@ -210,8 +217,8 @@ impl WebView {
         state.borrow_mut().page_wanted = shared_texture
             && std::env::var_os("BRWSR_NO_SUBSURFACE").is_none()
             && std::env::var_os("BRWSR_COPY_FRAMES").is_none();
-        // The subsurface now, rather than once the view is first drawn: a
-        // background tab's frames (see `set_warm`) are there to show at once.
+        // The subsurface now, rather than once the view is first drawn: it's
+        // ready for the first frame of a tab switched to.
         if state.borrow().page_wanted
             && let Ok(page) = PageSurface::new(window)
         {
@@ -219,17 +226,26 @@ impl WebView {
         }
         let browser = client::create_browser(&state.borrow(), url, frame_rate, shared_texture);
 
+        // The page has focus while the view has it and the window is the
+        // active one, as in Chrome: without the window, a page that still
+        // had it (`document.hasFocus()`) would take the user to be there,
+        // and a chat site to have its messages read. GPUI's focus events
+        // follow the window's activation too, but only with the next frame
+        // drawn, which a window going out of sight may not draw.
         let focus = cx.focus_handle();
         let subscriptions = vec![
-            cx.on_focus_in(&focus, window, |this, _, _| {
-                if let Some(host) = this.host() {
-                    host.set_focus(1);
+            cx.on_focus_in(&focus, window, |this, window, _| {
+                this.tell_focus(window.is_window_active());
+            }),
+            cx.on_focus_out(&focus, window, |this, _, _, _| this.tell_focus(false)),
+            cx.observe_window_activation(window, |this, window, _| {
+                if this.focus.is_focused(window) {
+                    this.tell_focus(window.is_window_active());
                 }
             }),
-            cx.on_focus_out(&focus, window, |this, _, _, _| {
-                if let Some(host) = this.host() {
-                    host.set_focus(0);
-                }
+            cx.observe_window_visibility(window, |this, visibility, _, _| {
+                this.window_hidden = !visibility.is_visible();
+                this.tell_hidden();
             }),
         ];
         let this = cx.entity().downgrade();
@@ -244,7 +260,7 @@ impl WebView {
         gpui_wgpu::external_texture::on_occlusion_change(on_occlusion_change);
         PAGES.with_borrow_mut(|pages| pages.insert(placeholder.id, std::rc::Rc::downgrade(&state)));
 
-        Self {
+        let mut this = Self {
             state,
             browser,
             focus,
@@ -259,13 +275,17 @@ impl WebView {
             stale_images: Vec::new(),
             frame_size: None,
             hidden: false,
-            warm: false,
+            window_hidden: false,
+            told_hidden: false,
             fullscreen: false,
             rate: frame_rate,
             wanted_rate: Arc::new(AtomicI32::new(frame_rate)),
             rate_set_at: Arc::default(),
             _subscriptions: subscriptions,
-        }
+        };
+        this.window_hidden = !window.is_visible();
+        this.tell_hidden();
+        this
     }
 
     fn host(&self) -> Option<cef::BrowserHost> {
@@ -334,6 +354,13 @@ impl WebView {
         }
     }
 
+    /// Silences the page, or lets it be heard again.
+    pub fn set_muted(&self, muted: bool) {
+        if let Some(host) = self.host() {
+            host.set_audio_muted(muted as _);
+        }
+    }
+
     /// Takes the page out of its fullscreen (Esc, F11, another tab).
     pub fn exit_fullscreen(&self) {
         if self.fullscreen
@@ -368,44 +395,43 @@ impl WebView {
                 page.set_visible(!hidden);
             }
         }
-        let was_warm = std::mem::take(&mut self.warm);
+        self.tell_hidden();
+    }
+
+    /// Tells Chromium whether the page is seen: its tab is the window's
+    /// active one, and the window is shown.
+    ///
+    /// Chromium draws only a page it's told is visible, and the page is
+    /// told so too: it can start media held back until it's first seen
+    /// (YouTube's video), resume what it paused while hidden, or take the
+    /// user to have seen it. So a background tab isn't drawn ahead of a
+    /// click, as it once was while the pointer rested on it, though a tab
+    /// never shown before now takes about 175 ms to appear, against 14.
+    ///
+    /// A hidden window keeps its tab's last frame, unlike a background tab:
+    /// the compositor shows it again the moment the window is, while
+    /// Chromium draws the next.
+    fn tell_hidden(&mut self) {
+        let hidden = self.hidden || self.window_hidden;
+        if hidden == self.told_hidden {
+            return;
+        }
+        self.told_hidden = hidden;
         if let Some(host) = self.host() {
-            if !(was_warm && !hidden) {
-                host.was_hidden(hidden as _);
-            }
+            host.was_hidden(hidden as _);
             if !hidden {
                 host.invalidate(cef::PaintElementType::VIEW);
             }
         }
     }
 
-    /// A background tab the pointer rests on: Chromium draws it, still
-    /// hidden, so a click shows it up to date at once (as Chrome warms a tab
-    /// on hover). Cooled again if the pointer leaves without a click.
-    pub fn set_warm(&mut self, warm: bool, window: &Window) {
-        if !self.hidden || warm == self.warm {
-            return;
-        }
-        self.warm = warm;
-        // A tab opened before the window was ready has no subsurface yet.
-        {
-            let mut state = self.state.borrow_mut();
-            if warm
-                && state.page_wanted
-                && state.page.is_none()
-                && let Ok(page) = PageSurface::new(window)
-            {
-                state.page = page;
-                if let Some(page) = &mut state.page {
-                    page.set_visible(false);
-                }
-            }
-        }
+    /// Gives the page focus or takes it away. Chromium asks before it
+    /// focuses a page (see `client::FocusHandlerImpl`), so it's told first.
+    fn tell_focus(&self, focused: bool) {
+        let shared = self.state.borrow().shared.clone();
+        shared.focused.store(focused, Ordering::Relaxed);
         if let Some(host) = self.host() {
-            host.was_hidden(!warm as _);
-            if warm {
-                host.invalidate(cef::PaintElementType::VIEW);
-            }
+            host.set_focus(focused as _);
         }
     }
 
@@ -696,6 +722,10 @@ impl Drop for WebView {
     }
 }
 
+/// The key context of a page: key bindings for it go to the page itself
+/// (see `browser::init`).
+pub const KEY_CONTEXT: &str = "WebView";
+
 impl Render for WebView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for image in self.stale_images.drain(..) {
@@ -750,6 +780,7 @@ impl Render for WebView {
             .size_full()
             .overflow_hidden()
             .when(!on_subsurface, |this| this.bg(gpui::white()))
+            .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .cursor(self.cursor_style())
             .child(

@@ -67,11 +67,108 @@ pub struct Look {
     pub disabled: Hsla,
     /// The smart search field's ring, a bookmarked page, a hovered close.
     pub accent: Hsla,
+    /// Tabs opened in the background and not yet looked at.
+    pub fresh: Fresh,
     pub font_family: SharedString,
     pub font_size: Pixels,
 }
 
 impl Global for Look {}
+
+/// An inactive tab's colors, in the accent's hue for a tab opened in the
+/// background and not yet looked at: each as light as its own (see
+/// `in_hue`), so the tab stands out by its hue alone.
+#[derive(Clone)]
+pub struct Fresh {
+    pub text: Hsla,
+    /// Text and icons while hovered: halfway to `Look::text_strong`. That is
+    /// black in a light theme and white in a dark one, where no hue shows.
+    pub text_strong: Hsla,
+    pub hover: Hsla,
+}
+
+impl Fresh {
+    fn new(text: Hsla, strong: Hsla, hover: Hsla, accent: Hsla) -> Self {
+        let halfway = Hsla {
+            l: (text.l + strong.l) / 2.,
+            ..text
+        };
+        Self {
+            text: in_hue(text, accent),
+            text_strong: in_hue(halfway, accent),
+            hover: in_hue(hover, accent),
+        }
+    }
+}
+
+/// `color` in `tint`'s hue: as light as `color` and as colorful as `tint`,
+/// or as sRGB allows at that lightness, in OKLab, where lightness is what
+/// the eye sees, so the hue changes nothing else.
+pub fn in_hue(color: Hsla, tint: Hsla) -> Hsla {
+    let lightness = oklab(color)[0];
+    let [_, a, b] = oklab(tint);
+    let rgb = |scale: f32| linear_srgb([lightness, a * scale, b * scale]);
+    let fits = |scale: f32| rgb(scale).iter().all(|channel| (-1e-4..=1. + 1e-4).contains(channel));
+    // The most colorful the tint fits, by bisection.
+    let mut scale = 1.;
+    if !fits(scale) {
+        let (mut low, mut high) = (0., 1.);
+        for _ in 0..24 {
+            let middle = (low + high) / 2.;
+            if fits(middle) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        scale = low;
+    }
+    let [r, g, b] = rgb(scale).map(|channel| to_srgb(channel.clamp(0., 1.)));
+    Rgba { r, g, b, a: color.a }.into()
+}
+
+/// A color in OKLab: lightness, then green to red and blue to yellow.
+fn oklab(color: Hsla) -> [f32; 3] {
+    let Rgba { r, g, b, .. } = color.into();
+    let [r, g, b] = [r, g, b].map(to_linear);
+    let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
+/// An OKLab color in linear sRGB, unclamped: outside 0 to 1 where sRGB
+/// can't show it.
+fn linear_srgb([lightness, a, b]: [f32; 3]) -> [f32; 3] {
+    let l = (lightness + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let m = (lightness - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+    let s = (lightness - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    [
+        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
+        -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+    ]
+}
+
+fn to_linear(channel: f32) -> f32 {
+    if channel <= 0.040_45 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn to_srgb(channel: f32) -> f32 {
+    if channel <= 0.003_130_8 {
+        channel * 12.92
+    } else {
+        1.055 * channel.powf(1. / 2.4) - 0.055
+    }
+}
 
 /// Applies the Omarchy theme, and again whenever it or the font changes.
 pub fn init(cx: &mut App) {
@@ -174,6 +271,8 @@ impl Omarchy {
             let hover = color("darker_background", kit.secondary_hover);
             (pill, bar, hover, hover, color("muted", mix(pill, DISABLED)))
         };
+        let text_strong = color("bright_foreground", kit.foreground);
+        let accent = color("accent", kit.ring);
         Look {
             bar,
             pill,
@@ -181,9 +280,10 @@ impl Omarchy {
             hover,
             separator,
             text,
-            text_strong: color("bright_foreground", kit.foreground),
+            text_strong,
             disabled,
-            accent: color("accent", kit.ring),
+            accent,
+            fresh: Fresh::new(text, text_strong, hover, accent),
             font_family: self
                 .font_family
                 .clone()
@@ -322,9 +422,9 @@ fn watch_files(current: &Path, fontconfig: &Path, changes: mpsc::UnboundedSender
 mod tests {
     // Not `super::*`: GPUI Kit's glob import brings a `test` macro that
     // shadows the built-in one.
-    use super::{HEADING_SCALE, Omarchy, current_dir, read_table, watch_files};
+    use super::{HEADING_SCALE, Omarchy, current_dir, in_hue, oklab, read_table, watch_files};
     use futures::channel::mpsc;
-    use gpui_kit::{component::ThemeMode, px, rgb};
+    use gpui_kit::{Hsla, Rgba, component::ThemeMode, px, rgb};
     use std::{fs, time::Duration};
 
     fn omarchy(colors: &str, shell_font: &str) -> Omarchy {
@@ -333,6 +433,27 @@ mod tests {
             shell_font: Some(shell_font.parse().unwrap()),
             font_family: None,
         }
+    }
+
+    #[test]
+    fn in_hue_keeps_the_lightness_and_takes_the_hue() {
+        let blue: Hsla = rgb(0x007aff).into();
+        let hue = |color: Hsla| {
+            let [_, a, b] = oklab(color);
+            b.atan2(a).to_degrees()
+        };
+        // Dark text, a light hover, light text in a dark theme.
+        for gray in [0x272727, 0xe6e6e6, 0xcdcdcd] {
+            let gray: Hsla = rgb(gray).into();
+            let tinted = in_hue(gray, blue);
+            assert!((oklab(tinted)[0] - oklab(gray)[0]).abs() < 0.01, "{tinted:?}");
+            assert!((hue(tinted) - hue(blue)).abs() < 3., "{tinted:?}");
+            let [_, a, b] = oklab(tinted);
+            assert!(a.hypot(b) > 0.03, "{tinted:?} is blue");
+        }
+        // Too dark for any color.
+        let black: Rgba = in_hue(rgb(0x000000).into(), blue).into();
+        assert!(black.r.max(black.g).max(black.b) < 0.01, "{black:?}");
     }
 
     #[test]

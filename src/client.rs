@@ -22,7 +22,7 @@ use std::{
     rc::{Rc as StdRc, Weak},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -65,13 +65,24 @@ pub fn start_inbox(after: fn(&mut gpui_kit::App), cx: &mut gpui_kit::App) {
     .detach();
 }
 
+/// Has the views look at their states again (`after` in `start_inbox`), as
+/// after a change from CEF, for a change made on GPUI's thread where
+/// there's no context to redraw with. No browser has id 0.
+pub fn wake_inbox() {
+    if let Some(inbox) = INBOX.get() {
+        let _ = inbox.unbounded_send((0, Box::new(|_| {})));
+    }
+}
+
 /// What CEF's thread and GPUI's share directly: the view's size in DIPs and
-/// the device scale factor, which CEF asks for and waits on, and the newest
-/// frame.
+/// the device scale factor, which CEF asks for and waits on, the newest
+/// frame, and whether the page may have focus.
 #[derive(Default)]
 pub struct Shared {
     geometry: Mutex<((i32, i32), f32)>,
     painted: Mutex<Painted>,
+    /// The view has GPUI's focus in the active window (see `FocusHandlerImpl`).
+    pub focused: AtomicBool,
 }
 
 /// Frames CEF painted that GPUI hasn't taken yet. Only the newest is kept:
@@ -759,6 +770,22 @@ wrap_download_handler! {
     }
 }
 
+wrap_focus_handler! {
+    struct FocusHandlerImpl {
+        handlers: Handlers,
+    }
+
+    impl FocusHandler {
+        /// Chromium focuses a page as it loads, a background tab's too, and
+        /// in a window not active: the page's `document.hasFocus()` then
+        /// says the user is there. The page gets focus only from GPUI's
+        /// (see `WebView::tell_focus`).
+        fn on_set_focus(&self, _browser: Option<&mut Browser>, _source: FocusSource) -> ::std::os::raw::c_int {
+            !self.handlers.shared.focused.load(Ordering::Relaxed) as _
+        }
+    }
+}
+
 wrap_permission_handler! {
     struct PermissionHandlerImpl;
 
@@ -788,52 +815,66 @@ wrap_permission_handler! {
     }
 }
 
-wrap_client! {
-    struct ClientImpl {
-        render: RenderHandler,
-        display: DisplayHandler,
-        load: LoadHandler,
-        life_span: LifeSpanHandler,
-        context_menu: ContextMenuHandler,
-        request: RequestHandler,
-        download: DownloadHandler,
-    }
+/// A handler for each of CEF's questions; `new` takes one argument each,
+/// past clippy's limit.
+#[allow(clippy::too_many_arguments)]
+mod client_impl {
+    use super::*;
 
-    impl Client {
-        fn render_handler(&self) -> Option<RenderHandler> {
-            Some(self.render.clone())
+    wrap_client! {
+        pub struct ClientImpl {
+            render: RenderHandler,
+            display: DisplayHandler,
+            load: LoadHandler,
+            life_span: LifeSpanHandler,
+            context_menu: ContextMenuHandler,
+            request: RequestHandler,
+            download: DownloadHandler,
+            focus: FocusHandler,
         }
 
-        fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(self.display.clone())
-        }
+        impl Client {
+            fn render_handler(&self) -> Option<RenderHandler> {
+                Some(self.render.clone())
+            }
 
-        fn load_handler(&self) -> Option<LoadHandler> {
-            Some(self.load.clone())
-        }
+            fn display_handler(&self) -> Option<DisplayHandler> {
+                Some(self.display.clone())
+            }
 
-        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(self.life_span.clone())
-        }
+            fn load_handler(&self) -> Option<LoadHandler> {
+                Some(self.load.clone())
+            }
 
-        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
-            Some(self.context_menu.clone())
-        }
+            fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+                Some(self.life_span.clone())
+            }
 
-        fn request_handler(&self) -> Option<RequestHandler> {
-            Some(self.request.clone())
-        }
+            fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+                Some(self.context_menu.clone())
+            }
 
-        fn download_handler(&self) -> Option<DownloadHandler> {
-            Some(self.download.clone())
-        }
+            fn request_handler(&self) -> Option<RequestHandler> {
+                Some(self.request.clone())
+            }
 
-        // Holds nothing, so made as asked for.
-        fn permission_handler(&self) -> Option<PermissionHandler> {
-            Some(PermissionHandlerImpl::new())
+            fn download_handler(&self) -> Option<DownloadHandler> {
+                Some(self.download.clone())
+            }
+
+            fn focus_handler(&self) -> Option<FocusHandler> {
+                Some(self.focus.clone())
+            }
+
+            // Holds nothing, so made as asked for.
+            fn permission_handler(&self) -> Option<PermissionHandler> {
+                Some(PermissionHandlerImpl::new())
+            }
         }
     }
 }
+
+use client_impl::ClientImpl;
 
 /// Creates an off-screen browser for `url`, reporting to `state`, on CEF's
 /// thread; waits for it. `shared_texture` selects the GPU frame path;
@@ -871,7 +912,8 @@ pub fn create_browser(
             LifeSpanHandlerImpl::new(handlers.clone()),
             ContextMenuHandlerImpl::new(handlers.clone()),
             RequestHandlerImpl::new(handlers.clone()),
-            DownloadHandlerImpl::new(handlers),
+            DownloadHandlerImpl::new(handlers.clone()),
+            FocusHandlerImpl::new(handlers),
         );
         // Checks requests against the ad blocker's lists.
         let mut context = crate::adblock::request_context();

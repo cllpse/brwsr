@@ -388,7 +388,15 @@ fn toggles(settings: &Settings) -> String {
     );
     for toggle in Toggle::ALL {
         let (name, does) = match toggle {
-            Toggle::ToolbarAtBottom => ("At the bottom", "Puts the toolbar under the page instead of above it."),
+            // Floating over the page, the toolbar would be under the page's
+            // subsurface, so GPUI draws the page instead. Measured scrolling
+            // at 4K, 165 Hz on a Radeon 780M (2026-12-05), the subsurface
+            // against GPUI: CPU 23% against 37% (+61%), GPU 70% against 77%
+            // (+10%); about 35% on average. Idle costs the same.
+            Toggle::ToolbarAtBottom => (
+                "At the bottom (35% average performance cost)",
+                "Floats the toolbar over the bottom of the page instead of above it.",
+            ),
         };
         let _ = write!(
             html,

@@ -1,7 +1,7 @@
 //! A simple browser: GPUI + GPUI Kit for the window and toolbar, Chromium
 //! (CEF, off-screen rendering) for the pages. Runs natively on Wayland.
 //!
-//! Usage: `./run.sh [--start-fullscreen] [url or search]...`
+//! Usage: `./run.sh [--start-fullscreen] [url or search]...` (see `USAGE`)
 //!
 //!   BRWSR_CPU_FRAMES=1      take frames through the CPU instead of as GPU
 //!                             textures (slower; for comparison/debugging)
@@ -46,7 +46,19 @@ use gpui_kit::*;
 /// icon go by), and the folders it keeps data and caches in.
 pub const APP_ID: &str = env!("CARGO_PKG_NAME");
 
+/// What `brwsr --help` prints. Omarchy's launcher reads a browser's help to
+/// tell which flag opens a private window, so it must not start a browser.
+const USAGE: &str = "\
+Usage: brwsr [--start-fullscreen] [url or search]...
+
+Opens each URL or search in a tab. While brwsr is running, they open in its
+window instead, which comes forward; without any, a new tab opens there.";
+
 fn main() {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        println!("{USAGE}");
+        return;
+    }
     let args = cef::args::Args::new();
     // CEF runs its helper processes (renderer, GPU, ...) from this binary.
     if let Some(code) = cef_app::execute_subprocess(&args) {
@@ -80,7 +92,7 @@ fn main() {
 
             let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
             let fullscreen = std::env::args().any(|arg| arg == "--start-fullscreen");
-            let (window, _) = gpui_kit::open_window(
+            let (window, browser) = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(if fullscreen {
                         WindowBounds::Fullscreen(bounds)
@@ -106,6 +118,20 @@ fn main() {
                     })
                 })
                 .expect("the browser window is open");
+            // Later launches' URLs open here (see `cef_app::relaunches`).
+            if let Some(mut relaunches) = cef_app::relaunches() {
+                cx.spawn(async move |cx| {
+                    use futures::StreamExt as _;
+                    while let Some(arguments) = relaunches.next().await {
+                        let _ = cx.update_window(window, |_, window, cx| {
+                            browser.update(cx, |browser, cx| {
+                                browser.open_launched(arguments, window, cx)
+                            })
+                        });
+                    }
+                })
+                .detach();
+            }
         });
 
     cef_app::shutdown();

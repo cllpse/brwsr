@@ -5,6 +5,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 ## Build, run, test
 
 - `./run.sh [--start-fullscreen] [url or search]...` builds a release build and runs it from `target/bundle-release`, beside links to the CEF runtime. `PROFILE=debug ./run.sh` builds a debug build.
+- One brwsr runs per profile: a second launch on the same profile hands its URLs to the running one (`cef_app::ProcessHandler`) and exits. So `./run.sh` while the installed brwsr is running only opens a tab there; quit it first, or give the dev build a throwaway profile (below).
 - The first build downloads CEF 158 (about 1.6 GB) into `.cef/` (`CEF_PATH` in `.cargo/config.toml`), outside `target/` so `cargo clean` keeps it.
 - The tests link libcef.so and find it in `target/bundle-release`, where `./run.sh` puts it: `LD_LIBRARY_PATH=target/bundle-release cargo test --release`. They and `cargo clippy --release --all-targets` are clean; keep them so. One ad block test needs the network and is ignored by default (add `adblock -- --ignored --nocapture`).
 - The profile is `~/.local/share/brwsr`: CEF's data, and `history.json`, `bookmarks.json`, `downloads.json` and `settings.json`. For a throwaway one, set `XDG_DATA_HOME`; downloads go to `XDG_DOWNLOAD_DIR` in `$XDG_CONFIG_HOME/user-dirs.dirs` (link `fontconfig` into a throwaway `XDG_CONFIG_HOME` to keep the font).
@@ -18,7 +19,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/main.rs` | Entry point: CEF's subprocesses, start-up, the GPUI app, shutdown. Lists the environment switches. |
 | `src/cef_app.rs` | CEF settings and Chromium switches (ANGLE on EGL, overlay scrollbars, ...), CEF's own UI thread, `on_ui_thread` / `post_to_ui_thread`, shutdown. |
 | `src/client.rs` | One browser's CEF handlers, the `State` GPUI keeps from what they report, the inbox (`start_inbox`), `create_browser`. |
-| `src/webview.rs` | A browser as a GPUI view: input, size, frames, frame rate, warm tabs, page fullscreen, corner reads. |
+| `src/webview.rs` | A browser as a GPUI view: input, size, frames, frame rate, hidden tabs, page fullscreen, corner reads. |
 | `src/browser.rs` | The window: toolbar layout, tabs, the Smart Search field, actions and key bindings. |
 | `src/subsurface.rs` | Shows frames in a Wayland subsurface; collects `wp_presentation` feedback. |
 | `src/dmabuf.rs` | Imports CEF's dmabufs into GPUI's Vulkan device, without copies. |

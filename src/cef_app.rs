@@ -10,6 +10,7 @@
 //! post to its own. Browsers are created on CEF's thread (`on_ui_thread`).
 
 use cef::*;
+use futures::channel::mpsc;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock, atomic::Ordering},
@@ -61,10 +62,49 @@ pub fn on_ui_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -
     receive.recv().ok()
 }
 
+/// The arguments (URLs or searches) of each launch of brwsr while this one
+/// runs, which hand them here and exit: Chromium lets one process use a
+/// profile, and passes later launches' command lines to it. For GPUI's
+/// thread to open (see `relaunches`).
+static RELAUNCHED: OnceLock<mpsc::UnboundedSender<Vec<String>>> = OnceLock::new();
+static RELAUNCHES: Mutex<Option<mpsc::UnboundedReceiver<Vec<String>>>> = Mutex::new(None);
+
+/// What later launches asked for, as they come; once, for GPUI's thread.
+pub fn relaunches() -> Option<mpsc::UnboundedReceiver<Vec<String>>> {
+    RELAUNCHES.lock().ok()?.take()
+}
+
+wrap_browser_process_handler! {
+    struct ProcessHandler;
+
+    impl BrowserProcessHandler {
+        // On CEF's UI thread. Handled here, or Chromium would open a window
+        // of its own.
+        fn on_already_running_app_relaunch(
+            &self,
+            command_line: Option<&mut CommandLine>,
+            _current_directory: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            let mut arguments = CefStringList::new();
+            if let Some(command_line) = command_line {
+                command_line.arguments(Some(&mut arguments));
+            }
+            if let Some(relaunched) = RELAUNCHED.get() {
+                let _ = relaunched.unbounded_send(arguments.into_iter().collect());
+            }
+            1
+        }
+    }
+}
+
 wrap_app! {
     struct BrowserApp;
 
     impl App {
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(ProcessHandler::new())
+        }
+
         fn on_before_command_line_processing(
             &self,
             _process_type: Option<&CefStringUtf16>,
@@ -174,6 +214,11 @@ pub fn initialize(args: &args::Args) {
         log_severity: LogSeverity::WARNING,
         ..Default::default()
     };
+    let (relaunched, relaunches) = mpsc::unbounded();
+    let _ = RELAUNCHED.set(relaunched);
+    if let Ok(mut slot) = RELAUNCHES.lock() {
+        *slot = Some(relaunches);
+    }
     let mut app = BrowserApp::new();
     let ok = cef::initialize(
         Some(args.as_main_args()),
@@ -181,6 +226,13 @@ pub fn initialize(args: &args::Args) {
         Some(&mut app),
         std::ptr::null_mut(),
     );
+    // brwsr is running already, on this profile: Chromium has handed it this
+    // launch's arguments, and it opens them (see `ProcessHandler`).
+    if ok != 1
+        && get_exit_code() == sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32
+    {
+        std::process::exit(0);
+    }
     assert_eq!(ok, 1, "CEF failed to initialize");
     crate::pages::register_handlers();
 }
