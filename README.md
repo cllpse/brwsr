@@ -7,8 +7,8 @@ A web browser for [Omarchy](https://omarchy.org), in Rust. GPUI and GPUI Kit dra
 It needs Omarchy on an x86-64 machine. Download `brwsr-<version>-x86_64.tar.zst` from the [releases](https://github.com/cllpse/brwsr/releases), then:
 
 ```sh
-tar -xf brwsr-0.5.0-x86_64.tar.zst
-brwsr-0.5.0-x86_64/install.sh
+tar -xf brwsr-0.6.0-x86_64.tar.zst
+brwsr-0.6.0-x86_64/install.sh
 ```
 
 It installs for your user, without root: the browser in `~/.local/lib/brwsr`, `brwsr` in `~/.local/bin`, and an entry in the app launcher. A newer release installs over it the same way; `install.sh --uninstall` removes it. Your profile (`~/.local/share/brwsr`) stays either way.
