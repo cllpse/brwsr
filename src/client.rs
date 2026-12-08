@@ -22,7 +22,7 @@ use std::{
     rc::{Rc as StdRc, Weak},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -40,6 +40,55 @@ static INBOX: OnceLock<mpsc::UnboundedSender<Update>> = OnceLock::new();
 static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
 thread_local! {
     static STATES: RefCell<HashMap<usize, Weak<RefCell<State>>>> = RefCell::default();
+}
+
+/// Which colors pages prefer: 0 as Chromium says, 1 light, 2 dark. See
+/// `set_color_scheme`.
+static COLOR_SCHEME: AtomicU8 = AtomicU8::new(0);
+
+thread_local! {
+    /// The open browsers, on CEF's thread, to tell when the theme changes.
+    static BROWSERS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Tells pages whether to prefer dark colors (`prefers-color-scheme`):
+/// `Some(dark)` as the Omarchy theme is, `None` to leave it to Chromium.
+///
+/// Chromium doesn't follow the desktop here: under a dark theme, with
+/// GNOME's `color-scheme` and the settings portal at `prefer-dark` (as
+/// `omarchy theme set` leaves them), pages saw light; its desktop
+/// integration doesn't run with CEF on its own thread (as with the overlay
+/// scrollbars in `cef_app.rs`). CEF's `SetChromeColorScheme` didn't reach
+/// off-screen browsers' pages either. So each browser emulates the media
+/// feature, as DevTools does, which reached a cross-site frame and lasted
+/// across reloads and cross-site navigations.
+pub fn set_color_scheme(dark: Option<bool>) {
+    let scheme = match dark {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    if COLOR_SCHEME.swap(scheme, Ordering::SeqCst) != scheme {
+        crate::cef_app::post_to_ui_thread(|| {
+            BROWSERS.with_borrow(|browsers| browsers.iter().for_each(emulate_color_scheme));
+        });
+    }
+}
+
+/// Has `browser`'s pages prefer the colors `COLOR_SCHEME` says. On CEF's
+/// thread.
+fn emulate_color_scheme(browser: &Browser) {
+    let value = match COLOR_SCHEME.load(Ordering::SeqCst) {
+        1 => "light",
+        2 => "dark",
+        _ => "",
+    };
+    let message = format!(
+        r#"{{"id":1,"method":"Emulation.setEmulatedMedia","params":{{"features":[{{"name":"prefers-color-scheme","value":"{value}"}}]}}}}"#
+    );
+    if let Some(host) = browser.host() {
+        host.send_dev_tools_message(Some(message.as_bytes()));
+    }
 }
 
 /// Applies the handlers' changes on GPUI's main thread as they come, then
@@ -646,12 +695,20 @@ wrap_life_span_handler! {
             1
         }
 
-        fn on_after_created(&self, _browser: Option<&mut Browser>) {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
             OPEN_BROWSERS.fetch_add(1, Ordering::SeqCst);
+            if let Some(browser) = browser {
+                emulate_color_scheme(browser);
+                BROWSERS.with_borrow_mut(|browsers| browsers.push(browser.clone()));
+            }
         }
 
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
             OPEN_BROWSERS.fetch_sub(1, Ordering::SeqCst);
+            if let Some(browser) = browser {
+                let id = browser.identifier();
+                BROWSERS.with_borrow_mut(|browsers| browsers.retain(|open| open.identifier() != id));
+            }
         }
     }
 }

@@ -87,6 +87,8 @@ fn apply(cx: &mut App) {
         Theme::change(mode, None, cx);
     }
     let look = omarchy.look(Theme::global(cx));
+    // Pages follow the theme too, through `prefers-color-scheme`.
+    crate::client::set_color_scheme(omarchy.colors.is_some().then(|| omarchy.dark(look.bar)));
     Theme::update(cx, |theme| {
         if omarchy.colors.is_some() {
             omarchy.style(theme, &look);
@@ -133,6 +135,15 @@ impl Omarchy {
         }
     }
 
+    /// Whether the theme is dark: its `mode`, or else whether its background
+    /// `bar` is.
+    fn dark(&self, bar: Hsla) -> bool {
+        match self.mode() {
+            Some(mode) => mode == ThemeMode::Dark,
+            None => bar.l < 0.5,
+        }
+    }
+
     /// The size of the shell's type-scale `token`: its own setting, or
     /// `scale` times the base size, as the shell works it out.
     fn font_size(&self, token: &str, scale: f64) -> Option<Pixels> {
@@ -162,10 +173,7 @@ impl Omarchy {
         let bar = color("background", kit.background);
         let text = color("foreground", kit.foreground);
         let mix = |base: Hsla, amount: f32| base.blend(text.opacity(amount));
-        let dark = match self.mode() {
-            Some(mode) => mode == ThemeMode::Dark,
-            None => bar.l < 0.5,
-        };
+        let dark = self.dark(bar);
         let (pill, tab, hover, separator, disabled) = if dark {
             let pill = mix(bar, DARK_PILL);
             (pill, mix(bar, DARK_TAB), mix(pill, DARK_HOVER), mix(pill, DIVIDER), mix(pill, DISABLED))

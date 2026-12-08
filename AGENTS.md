@@ -18,7 +18,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 |---|---|
 | `src/main.rs` | Entry point: CEF's subprocesses, start-up, the GPUI app, shutdown. Lists the environment switches. |
 | `src/cef_app.rs` | CEF settings and Chromium switches (ANGLE on EGL, overlay scrollbars, ...), CEF's own UI thread, `on_ui_thread` / `post_to_ui_thread`, shutdown. |
-| `src/client.rs` | One browser's CEF handlers, the `State` GPUI keeps from what they report, the inbox (`start_inbox`), `create_browser`. |
+| `src/client.rs` | One browser's CEF handlers, the `State` GPUI keeps from what they report, the inbox (`start_inbox`), `create_browser`, the pages' light or dark preference (`set_color_scheme`). |
 | `src/webview.rs` | A browser as a GPUI view: input, size, frames, frame rate, hidden tabs, page fullscreen, corner reads. |
 | `src/browser.rs` | The window: toolbar layout, tabs, the Smart Search field, actions and key bindings. |
 | `src/subsurface.rs` | Shows frames in a Wayland subsurface; collects `wp_presentation` feedback. |
