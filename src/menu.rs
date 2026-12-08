@@ -1,6 +1,7 @@
-//! The page's context menu, drawn like the toolbar: rows as tall as a tab,
-//! spaced like the buttons in a pill, each highlighted under the pointer
-//! like an inactive tab, but with less rounded corners.
+//! The page's context menu, drawn like the toolbar: on its color, with rows
+//! as tall as a tab, spaced like the buttons in a pill, each highlighted
+//! under the pointer as a toolbar button is, but with less rounded corners.
+//! It floats on Material 3's elevation level 3.
 
 use crate::{
     browser::{TAB_HEIGHT, TAB_INSET, TAB_PADDING},
@@ -57,7 +58,8 @@ impl Focusable for ContextMenu {
 impl Render for ContextMenu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.global::<Look>().clone();
-        let (hover, strong) = (look.hover, look.text_strong);
+        // A step lighter than a tab's hover, as on the toolbar's buttons.
+        let (hover, strong) = (look.pill, look.text_strong);
         let rows = self.items.iter().enumerate().map(|(ix, (label, action))| {
             let action = action.clone();
             div()
@@ -92,8 +94,8 @@ impl Render for ContextMenu {
             .p(px(TAB_INSET))
             .gap(px(toolbar::PILL_PADDING))
             .rounded(px(RADIUS))
-            .bg(look.pill)
-            .shadow_md()
+            .bg(look.bar)
+            .shadow(toolbar::elevation_3())
             .font_family(look.font_family.clone())
             .text_size(toolbar::text_size(&look))
             .text_color(look.text)

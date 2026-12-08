@@ -177,8 +177,8 @@ struct Tab {
     /// Whether the tab's next page came from the smart search field, which
     /// history counts as typed.
     typed: bool,
-    /// Opened, and not yet in front: shown in the accent's hue
-    /// (`theme::Fresh`) to tell it from the tabs looked at.
+    /// Opened, and not yet in front: its title takes the accent color, to
+    /// tell it from the tabs looked at.
     fresh: bool,
     _subscription: Option<Subscription>,
 }
@@ -244,6 +244,19 @@ fn forward<A: Action>(
     }
 }
 
+/// A listener for the mouse's back or forward button, anywhere in the
+/// window: `go` on the active page, on release, as in Chromium. Pages never
+/// see these buttons, as CEF's off-screen input has none.
+fn navigate(
+    browser: &Entity<Browser>,
+    go: fn(&WebView),
+) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
+    let browser = browser.downgrade();
+    move |_, _, cx| {
+        let _ = browser.update(cx, |browser, cx| browser.with_active_view(cx, go));
+    }
+}
+
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let browser = &self.browser;
@@ -284,8 +297,18 @@ impl Render for BrowserWindow {
         } else {
             (toolbar, None)
         };
+        let (back, forth) = (
+            MouseButton::Navigate(NavigationDirection::Back),
+            MouseButton::Navigate(NavigationDirection::Forward),
+        );
         v_flex()
             .size_full()
+            // Over the floating toolbar, which occludes what's under it, the
+            // window isn't hovered: those releases come as `on_mouse_up_out`.
+            .on_mouse_up(back, navigate(browser, WebView::go_back))
+            .on_mouse_up_out(back, navigate(browser, WebView::go_back))
+            .on_mouse_up(forth, navigate(browser, WebView::go_forward))
+            .on_mouse_up_out(forth, navigate(browser, WebView::go_forward))
             .on_action(forward::<NewTab>(browser, |b, window, cx| {
                 b.open_tab(None, window, cx)
             }))
@@ -403,26 +426,27 @@ pub struct Browser {
     /// The active tab (its id and place) and the room for the tabs when the
     /// active tab was last scrolled into view; `None` to do so again.
     revealed: Option<(u64, usize, f32)>,
-    /// The tab a right-click closed last, while a second could bring it back
-    /// (see `right_click_tab`).
-    right_closed: Option<RightClosed>,
+    /// The right button held on a tab (see `hold_right`).
+    right_hold: Option<RightHold>,
     /// The tab (by id) a click last landed on, and when, while a second
     /// could make it a double-click (see `double_click`).
     first_click: Option<(u64, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// A tab a right-click closed, where it was, and when.
-struct RightClosed {
+/// The right button held on a tab: since when, and whether it has closed
+/// the other tabs.
+struct RightHold {
     at: Instant,
-    ix: usize,
-    tab: Tab,
+    fired: bool,
 }
 
-/// How long a click on a tab waits for a second to make it a double-click,
-/// and a right-closed tab's page stays open for it: GPUI's double-click
-/// time on Linux is 400 ms between presses, and a button may be held a
-/// while.
+/// How long the right button is held on a tab to close the others.
+const HOLD_TO_CLOSE_OTHERS: Duration = Duration::from_millis(1500);
+
+/// How long a click on a tab waits for a second to make it a double-click:
+/// GPUI's double-click time on Linux is 400 ms between presses, and a
+/// button may be held a while.
 const DOUBLE_CLICK: Duration = Duration::from_secs(1);
 
 /// What the smart search field suggests while it's edited (see `suggest.rs`).
@@ -483,7 +507,7 @@ impl Browser {
             tab_scroll: tab_widths::Scroll::default(),
             scroll_limit: 0.,
             revealed: None,
-            right_closed: None,
+            right_hold: None,
             first_click: None,
             _subscriptions: subscriptions,
         };
@@ -813,63 +837,44 @@ impl Browser {
         }
     }
 
+    /// Closes tab `ix`. The tab in front closed, the tab to its left comes
+    /// to the front, or the next if it was the first.
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.take_tab(ix, window, cx);
-    }
-
-    /// Closes tab `ix` as `close_tab` does, but hands the tab back, its page
-    /// still open, rather than dropping it. `None` where it closed the
-    /// window, as the last tab.
-    fn take_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<Tab> {
         if ix >= self.tabs.len() {
-            return None;
+            return;
         }
-        let tab = self.remove_tab(ix, cx);
+        self.remove_tab(ix, cx);
         if self.tabs.is_empty() {
             // Like Safari: closing the last tab closes the window.
             window.remove_window();
-            return None;
+            return;
         }
-        let active = if ix < self.active || self.active == self.tabs.len() {
+        let active = if ix < self.active || (ix == self.active && ix > 0) {
             self.active - 1
         } else {
             self.active
         };
         self.activate(active, window, cx);
-        Some(tab)
     }
 
-    /// A tab right-clicked closes. Its page stays open, hidden and muted,
-    /// for a double-click's time: a second right-click then, on whichever
-    /// tab slid into its place, brings it back as it was and closes the
-    /// others instead (`keep_right_closed`). Waiting that long to close it
-    /// would make every close lag.
-    fn right_click_tab(&mut self, ix: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event.click_count() {
-            1 => {}
-            2 => {
-                self.keep_right_closed(window, cx);
-                return;
-            }
-            _ => return,
-        }
-        self.freeze_tab_widths();
-        let Some(tab) = self.take_tab(ix, window, cx) else {
+    /// The right button pressed on tab `ix`. Held for `HOLD_TO_CLOSE_OTHERS`,
+    /// it closes every other tab, and its release then closes nothing more
+    /// (see `held_right`).
+    fn hold_right(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.get(ix).map(|tab| tab.id) else {
             return;
         };
-        if let Some(view) = &tab.view {
-            view.update(cx, |view, _| {
-                view.set_hidden(true);
-                view.set_muted(true);
-            });
-        }
         let at = Instant::now();
-        self.right_closed = Some(RightClosed { at, ix, tab });
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DOUBLE_CLICK).await;
-            this.update(cx, |this, _| {
-                if this.right_closed.as_ref().is_some_and(|closed| closed.at == at) {
-                    this.right_closed = None;
+        self.right_hold = Some(RightHold { at, fired: false });
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(HOLD_TO_CLOSE_OTHERS).await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(hold) = this.right_hold.as_mut().filter(|hold| hold.at == at) else {
+                    return;
+                };
+                hold.fired = true;
+                if let Some(keep) = this.tabs.iter().position(|tab| tab.id == id) {
+                    this.close_other_tabs(keep, window, cx);
                 }
             })
             .ok();
@@ -877,28 +882,39 @@ impl Browser {
         .detach();
     }
 
-    /// A right double-click's second click, anywhere on the tabs: puts back
-    /// the tab the first closed and closes every other. Returns whether
-    /// there was such a tab.
-    fn keep_right_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(RightClosed { ix, tab, .. }) = self.right_closed.take() else {
-            return false;
+    /// The right button released, anywhere, seen before the click it ends:
+    /// a hold that hasn't closed the other tabs yet won't. One that has is
+    /// kept for that click (`held_right`), if there is one.
+    fn release_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hold) = &self.right_hold else {
+            return;
         };
-        if let Some(view) = &tab.view {
-            // Back, so not to reopen.
-            let url = view.read(cx).url();
-            if self.closed.last().is_some_and(|(at, closed)| *at == ix && *closed == url) {
-                self.closed.pop();
+        if !hold.fired {
+            self.right_hold = None;
+            return;
+        }
+        let at = hold.at;
+        cx.defer_in(window, move |this, _, _| {
+            if this.right_hold.as_ref().is_some_and(|hold| hold.at == at) {
+                this.right_hold = None;
             }
-            view.update(cx, |view, _| view.set_muted(false));
+        });
+    }
+
+    /// Whether the right click being handled ends a hold that closed the
+    /// other tabs, and so does nothing more.
+    fn held_right(&mut self) -> bool {
+        self.right_hold.take().is_some_and(|hold| hold.fired)
+    }
+
+    /// A tab right-clicked closes, unless the button was held long enough
+    /// to close the others instead.
+    fn right_click_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.held_right() {
+            return;
         }
-        let ix = ix.min(self.tabs.len());
-        self.tabs.insert(ix, tab);
-        if ix <= self.active {
-            self.active += 1;
-        }
-        self.close_other_tabs(ix, window, cx);
-        true
+        self.freeze_tab_widths();
+        self.close_tab(ix, window, cx);
     }
 
     /// Notes a click on tab `ix` that a second could make a double-click.
@@ -932,8 +948,8 @@ impl Browser {
         true
     }
 
-    /// Closes every tab but `keep`, which becomes the active tab: for a tab
-    /// right double-clicked, or its close button right-clicked. Ctrl+Shift+T
+    /// Closes every tab but `keep`, which becomes the active tab: for the
+    /// right button held on a tab, or a tab's close button right-clicked. Ctrl+Shift+T
     /// reopens them one by one, each where it was.
     fn close_other_tabs(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
         if keep >= self.tabs.len() || self.tabs.len() == 1 {
@@ -943,7 +959,7 @@ impl Browser {
         // place.
         for ix in (0..self.tabs.len()).rev() {
             if ix != keep {
-                drop(self.remove_tab(ix, cx));
+                self.remove_tab(ix, cx);
             }
         }
         // The kept tab takes the room at once rather than keeping its width
@@ -955,7 +971,7 @@ impl Browser {
 
     /// Takes tab `ix` out of the strip, its space shrinking away, and keeps
     /// its page to reopen.
-    fn remove_tab(&mut self, ix: usize, cx: &mut Context<Self>) -> Tab {
+    fn remove_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         let tab = self.tabs.remove(ix);
         self.hovered_tab = None;
         let now = Instant::now();
@@ -963,13 +979,12 @@ impl Browser {
             let before = self.tabs.get(ix).map(|tab| tab.id);
             self.tab_widths.closed(tab.id, width + TAB_GAP, before, now);
         }
-        if let Some(url) = tab.view.as_ref().map(|view| view.read(cx).url()).filter(|url| !url.is_empty()) {
+        if let Some(url) = tab.view.map(|view| view.read(cx).url()).filter(|url| !url.is_empty()) {
             if self.closed.len() == CLOSED_TABS_KEPT {
                 self.closed.remove(0);
             }
             self.closed.push((ix, url));
         }
-        tab
     }
 
     /// Scrolls the tabs, when more than fit, by the wheel or a touchpad.
@@ -1651,7 +1666,7 @@ impl Browser {
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_right_click() {
                     cx.stop_propagation();
-                    if !(event.click_count() == 2 && this.keep_right_closed(window, cx)) {
+                    if !this.held_right() {
                         this.close_other_tabs(active, window, cx);
                     }
                 }
@@ -1688,10 +1703,14 @@ impl Browser {
                         this.first_click(ix);
                     }
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| this.hold_right(ix, window, cx)),
+                )
                 .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.is_right_click() {
                         cx.stop_propagation();
-                        this.right_click_tab(ix, event, window, cx);
+                        this.right_click_tab(ix, window, cx);
                     }
                 }))
         });
@@ -1755,10 +1774,18 @@ impl Browser {
                     }
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    if !this.editing {
+                        this.hold_right(ix, window, cx);
+                    }
+                }),
+            )
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_right_click() && !this.editing {
                     cx.stop_propagation();
-                    this.right_click_tab(ix, event, window, cx);
+                    this.right_click_tab(ix, window, cx);
                 }
             }))
             .child(
@@ -1863,14 +1890,13 @@ impl Browser {
     ) -> AnyElement {
         let tab = &self.tabs[ix];
         let accent = look.accent;
-        let (text, strong, hover) = if tab.fresh {
-            (look.fresh.text, look.fresh.text_strong, look.fresh.hover)
-        } else {
-            (look.text, look.text_strong, look.hover)
-        };
+        let (text, strong, hover) = (look.text, look.text_strong, look.hover);
         let narrow = width < tab_widths::TITLED_MIN;
         let tab_group = SharedString::from(format!("tab-{ix}"));
         let title_color = TitleColor::hovered(text, tab_group.clone(), strong);
+        // The speaker stands out in the accent, until the tab is hovered.
+        let sound_color = TitleColor::hovered(accent, tab_group.clone(), strong);
+        let title_group = tab_group.clone();
         let base = div()
             .id(("tab", ix))
             .group(tab_group)
@@ -1903,10 +1929,14 @@ impl Browser {
                     this.first_click(ix);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| this.hold_right(ix, window, cx)),
+            )
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_right_click() {
                     cx.stop_propagation();
-                    this.right_click_tab(ix, event, window, cx);
+                    this.right_click_tab(ix, window, cx);
                 }
             }))
             .on_mouse_down(
@@ -1930,9 +1960,9 @@ impl Browser {
                 .items_center()
                 .justify_center()
                 .child(if audible && !both {
-                    sound_icon(&title_color)
+                    sound_icon(&sound_color)
                 } else {
-                    tab_icon.render_with_sound(audible, &title_color)
+                    tab_icon.render_with_sound(audible, &title_color, &sound_color)
                 })
                 .into_any_element();
         }
@@ -1990,9 +2020,7 @@ impl Browser {
                                             move |this, event: &ClickEvent, window, cx| {
                                                 if event.is_right_click() {
                                                     cx.stop_propagation();
-                                                    if !(event.click_count() == 2
-                                                        && this.keep_right_closed(window, cx))
-                                                    {
+                                                    if !this.held_right() {
                                                         this.close_other_tabs(ix, window, cx);
                                                     }
                                                 }
@@ -2001,9 +2029,23 @@ impl Browser {
                                 )
                             }),
                     )
-                    .when(audible, |this| this.child(sound_icon(&title_color))),
+                    .when(audible, |this| this.child(sound_icon(&sound_color))),
             )
-            .child(div().min_w_0().truncate().child(tab.title(cx)))
+            .child(
+                div()
+                    // Text takes its color as it's laid out, where only an
+                    // element with an id knows its group is hovered.
+                    .id(("tab-title", ix))
+                    .min_w_0()
+                    .truncate()
+                    // Opened and not yet looked at: the title alone takes the
+                    // accent, and only until the tab is hovered.
+                    .when(tab.fresh, |this| {
+                        this.text_color(accent)
+                            .group_hover(title_group, move |style| style.text_color(strong))
+                    })
+                    .child(tab.title(cx)),
+            )
             .into_any_element()
     }
 }
@@ -2040,15 +2082,16 @@ impl TabIcon {
             })
     }
 
-    /// The icon, and beside it a speaker if `audible`, in the title's color.
-    fn render_with_sound(&self, audible: bool, color: &TitleColor) -> Div {
+    /// The icon in the title's color, and beside it a speaker in `sound` if
+    /// `audible`.
+    fn render_with_sound(&self, audible: bool, color: &TitleColor, sound: &TitleColor) -> Div {
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(SOUND_GAP))
             .child(self.render(color))
-            .when(audible, |this| this.child(sound_icon(color)))
+            .when(audible, |this| this.child(sound_icon(sound)))
     }
 }
 
@@ -2140,10 +2183,11 @@ impl Render for DraggedTab {
                 .font_family(look.font_family.clone())
                 .text_size(toolbar::text_size(look))
                 .text_color(look.text_strong)
-                .child(
-                    self.icon
-                        .render_with_sound(self.audible, &TitleColor::plain(look.text_strong)),
-                )
+                .child({
+                    // Held, it's hovered.
+                    let color = TitleColor::plain(look.text_strong);
+                    self.icon.render_with_sound(self.audible, &color, &color)
+                })
                 .child(div().min_w_0().truncate().child(self.title.clone())),
         )
     }
@@ -2427,15 +2471,21 @@ impl Render for Browser {
                         }
                     }))
                     // A double-click's second click may land between the tabs
-                    // as they move (see `double_click`, `right_click_tab`).
+                    // as they move (see `double_click`).
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.double_click(event, window, cx);
                     }))
-                    .on_aux_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                        if event.is_right_click() && event.click_count() == 2 {
-                            this.keep_right_closed(window, cx);
+                    // The right button's release, over the tabs or anywhere
+                    // else, ends a hold on a tab (see `hold_right`).
+                    .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                        if event.button == MouseButton::Right {
+                            this.release_right(window, cx);
                         }
                     }))
+                    .on_mouse_up_out(
+                        MouseButton::Right,
+                        cx.listener(|this, _, window, cx| this.release_right(window, cx)),
+                    )
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         this.scroll_tabs(event, cx)
                     }))

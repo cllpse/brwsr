@@ -354,13 +354,6 @@ impl WebView {
         }
     }
 
-    /// Silences the page, or lets it be heard again.
-    pub fn set_muted(&self, muted: bool) {
-        if let Some(host) = self.host() {
-            host.set_audio_muted(muted as _);
-        }
-    }
-
     /// Takes the page out of its fullscreen (Esc, F11, another tab).
     pub fn exit_fullscreen(&self) {
         if self.fullscreen

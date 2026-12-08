@@ -191,10 +191,16 @@ pub fn elevation_1() -> Vec<BoxShadow> {
     elevation((1., 2.), (1., 3., 1.), 0.25)
 }
 
-/// Material 3's elevation level 5 at half strength, under the floating
-/// toolbar. See `elevation`.
+/// Material 3's elevation level 3, under the context menu. See
+/// `elevation`.
+pub fn elevation_3() -> Vec<BoxShadow> {
+    elevation((1., 3.), (4., 8., 3.), 1.)
+}
+
+/// Material 3's elevation level 5 at five eighths strength (half, then a
+/// quarter darker), under the floating toolbar. See `elevation`.
 pub fn elevation_5() -> Vec<BoxShadow> {
-    elevation((4., 4.), (8., 12., 6.), 0.5)
+    elevation((4., 4.), (8., 12., 6.), 0.625)
 }
 
 /// A Material 3 elevation, as Material's own components draw it: a key

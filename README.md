@@ -22,7 +22,7 @@ Known limits:
 
 - The toolbar: back, forward and reload; the tabs; new tab, downloads, bookmarks, history and settings. Its colors and font follow the Omarchy theme, and it animates with Hyprland's timings.
 - The active tab is the Smart Search field. It completes sites you often visit inline, and suggests pages and past searches from history. Searches go to Google.
-- Hovering a tab shows its close button; right-clicking that button closes all other tabs, as does right double-clicking the tab. Middle-click or right-click closes a tab, double-click duplicates it, and dragging reorders. A tab opened in the background shows in the theme's accent color, each part as light as it would be in gray, until it's first brought to the front. A speaker shows on tabs playing sound.
+- Hovering a tab shows its close button; right-clicking that button closes all other tabs, as does holding the right button on the tab for 1.5 seconds. Middle-click or right-click closes a tab, double-click duplicates it, and dragging reorders. Closing the tab in front brings the tab to its left to the front. A tab opened in the background shows its title in the theme's accent color, except while hovered, until it's first brought to the front. A speaker shows on tabs playing sound, in the accent color until hovered.
 - Tabs shrink to 120 px, still showing their favicon and the start of their title; more than fit scroll sideways with the mouse wheel or a touchpad, without a scrollbar.
 - Ctrl+click, middle-click or right-click opens a link in a background tab after the current one; links from the same page line up in the order they were opened. Ctrl+Shift+click opens a link in front.
 - `brwsr://history` and `brwsr://bookmarks` list what you visited and saved, to open or delete.
@@ -40,7 +40,7 @@ Known limits:
 | Ctrl+Shift+Page Up, Page Down | Move the tab left, right |
 | Ctrl+L | Edit the address |
 | Ctrl+R, F5 | Reload |
-| Alt+Left, Alt+Right | Back, forward |
+| Alt+Left, Alt+Right, or the mouse's back and forward buttons | Back, forward |
 | Ctrl+D | Bookmark the page |
 | Ctrl+0 | Zoom back to 150% |
 | F11 | Fullscreen |
