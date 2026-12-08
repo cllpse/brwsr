@@ -15,6 +15,7 @@
 use crate::{
     downloads,
     fades::Fades,
+    favicons,
     library, pages,
     settings::{self, Button, Toggle},
     theme::Look,
@@ -35,7 +36,6 @@ use gpui_kit::{
 };
 use std::{
     cell::Cell,
-    collections::HashMap,
     ops::Range,
     rc::Rc,
     sync::Arc,
@@ -57,6 +57,14 @@ pub(crate) const TAB_RADIUS: f32 = TAB_HEIGHT / 2.;
 /// Before a tab's favicon slot, and after the active tab's bookmark toggle,
 /// so both sit as far from the tab's ends.
 pub(crate) const TAB_PADDING: f32 = 10.;
+
+/// An inactive tab's background while hovered, and a dragged tab's: set
+/// here rather than taken from the theme, whose `darker_background` it was
+/// (#E6E6E6 in the light theme it was set for, over the pill's #F6F6F6), a
+/// little lighter.
+fn tab_hover() -> Hsla {
+    rgb(0xEDEDED).into()
+}
 
 /// Between tabs. A separator between inactive tabs is drawn in it, in the
 /// middle; beside the active tab, its ring takes part of it.
@@ -103,9 +111,9 @@ const HOME_URL: &str = "https://www.google.com/";
 /// The key of the active tab's hover controls' fade: its id with this bit.
 const ACTIVE_CONTROLS: u64 = 1 << 63;
 
-/// The suggestions' widest and narrowest, their corners, and their rows'.
-const SUGGESTIONS_MAX_WIDTH: f32 = 1000.;
-const SUGGESTIONS_MIN_WIDTH: f32 = 600.;
+/// The suggestions' width, twice the active tab's narrowest, whatever the
+/// tab's own; their corners, and their rows'.
+const SUGGESTIONS_WIDTH: f32 = 2. * tab_widths::ACTIVE_MIN;
 const SUGGESTIONS_RADIUS: f32 = 12.;
 const SUGGESTION_RADIUS: f32 = SUGGESTIONS_RADIUS - TAB_INSET;
 
@@ -401,8 +409,6 @@ pub struct Browser {
     omnibox: Omnibox,
     /// Where the active tab was last drawn: suggestions show under it.
     active_tab_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// The tabs' favicons by host, for suggestions.
-    favicons: HashMap<String, Arc<RenderImage>>,
     next_tab_id: u64,
     /// The page's context menu, while it's open.
     context_menu: Option<ShownMenu>,
@@ -428,6 +434,10 @@ pub struct Browser {
     revealed: Option<(u64, usize, f32)>,
     /// The right button held on a tab (see `hold_right`).
     right_hold: Option<RightHold>,
+    /// A press outside the active tab (by id) while its field has focus,
+    /// which the field gives up once the press is handled (see
+    /// `press_outside_address`).
+    outside_press: Option<u64>,
     /// The tab (by id) a click last landed on, and when, while a second
     /// could make it a double-click (see `double_click`).
     first_click: Option<(u64, Instant)>,
@@ -455,8 +465,12 @@ struct Omnibox {
     /// What was typed: the field's text without the inline completion.
     typed: String,
     suggestions: Suggestions,
-    /// The row Enter opens.
-    selected: usize,
+    /// The sites visited most, before anything is typed, rather than
+    /// suggestions (see `show_most_visited`).
+    most_visited: bool,
+    /// The row Enter opens: always one of the suggestions, none of the
+    /// sites visited most until one is picked.
+    selected: Option<usize>,
     /// Whether the key being handled deletes text, so nothing is completed
     /// after it.
     deleting: bool,
@@ -495,7 +509,6 @@ impl Browser {
             page_fullscreen: None,
             omnibox: Omnibox::default(),
             active_tab_bounds: Rc::default(),
-            favicons: HashMap::new(),
             next_tab_id: 0,
             context_menu: None,
             tab_widths: tab_widths::Animator::default(),
@@ -508,6 +521,7 @@ impl Browser {
             scroll_limit: 0.,
             revealed: None,
             right_hold: None,
+            outside_press: None,
             first_click: None,
             _subscriptions: subscriptions,
         };
@@ -708,7 +722,9 @@ impl Browser {
         }
     }
 
-    /// Focuses the smart search field with the URL selected, to type over.
+    /// Focuses the smart search field with the URL selected, to type over,
+    /// and the sites visited most under it: here, as the field's own `Focus`
+    /// event didn't come when it was focused this way, in testing.
     fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = false;
         // The field may be scrolled out of sight.
@@ -717,7 +733,7 @@ impl Browser {
         self.sync_address(window, cx);
         self.address
             .update(cx, |state, cx| state.select_all(window, cx));
-        cx.notify();
+        self.show_most_visited(cx);
     }
 
     /// A click on the active tab's grab area. While the field isn't focused,
@@ -1156,8 +1172,10 @@ impl Browser {
                     // What was typed, without the inline completion.
                     let typed = if self.omnibox.typed.is_empty() { &text } else { &self.omnibox.typed };
                     self.go(suggest::to_com_url(typed), false, window, cx);
-                } else if self.suggestions_shown(window, cx) {
-                    self.open_suggestion(self.omnibox.selected, false, window, cx);
+                } else if let Some(ix) =
+                    self.omnibox.selected.filter(|_| self.suggestions_shown(window, cx))
+                {
+                    self.open_suggestion(ix, false, window, cx);
                 } else {
                     self.go(to_url(&text), false, window, cx);
                 }
@@ -1166,6 +1184,7 @@ impl Browser {
                 if !self.editing {
                     self.sync_address(window, cx);
                     state.update(cx, |state, cx| state.select_all(window, cx));
+                    self.show_most_visited(cx);
                 }
                 cx.notify();
             }
@@ -1194,6 +1213,10 @@ impl Browser {
     fn suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.address.read(cx);
         let text = state.value().to_string();
+        if text.trim().is_empty() {
+            self.show_most_visited(cx);
+            return;
+        }
         let selection = state.selected_range();
         let complete = selection.is_empty()
             && selection.end == text.len()
@@ -1207,6 +1230,7 @@ impl Browser {
         self.omnibox = Omnibox {
             typed: text.clone(),
             suggestions,
+            selected: Some(0),
             ..Omnibox::default()
         };
         if !completion.is_empty() {
@@ -1219,10 +1243,26 @@ impl Browser {
         cx.notify();
     }
 
+    /// The sites visited most, while nothing is typed in the field: none
+    /// selected, so Enter still opens what the field shows.
+    fn show_most_visited(&mut self, cx: &mut Context<Self>) {
+        let rows = {
+            let library = library::lock();
+            suggest::most_visited(&library.history, library::now())
+        };
+        self.omnibox = Omnibox {
+            suggestions: Suggestions {
+                rows,
+                completion: String::new(),
+            },
+            most_visited: true,
+            ..Omnibox::default()
+        };
+        cx.notify();
+    }
+
     fn suggestions_shown(&self, window: &Window, cx: &App) -> bool {
-        self.editing
-            && !self.omnibox.suggestions.rows.is_empty()
-            && self.address_focused(window, cx)
+        !self.omnibox.suggestions.rows.is_empty() && self.address_focused(window, cx)
     }
 
     /// Selects suggestion `ix`, which the field then shows: what was typed
@@ -1231,8 +1271,8 @@ impl Browser {
         let Some(row) = self.omnibox.suggestions.rows.get(ix) else {
             return;
         };
-        self.omnibox.selected = ix;
-        let (text, selection) = if ix == 0 {
+        self.omnibox.selected = Some(ix);
+        let (text, selection) = if ix == 0 && !self.omnibox.most_visited {
             let typed = &self.omnibox.typed;
             let full = format!("{typed}{}", self.omnibox.suggestions.completion);
             (full.clone(), typed.len()..full.len())
@@ -1244,6 +1284,29 @@ impl Browser {
             state.set_selected_range(selection, cx);
         });
         cx.notify();
+    }
+
+    /// Up from the first of the sites visited most, or Escape on one: none
+    /// selected, and the field shows again what it did.
+    fn deselect_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.omnibox.selected = None;
+        if self.editing {
+            self.address.update(cx, |state, cx| state.set_value("", window, cx));
+        } else {
+            self.sync_address(window, cx);
+            self.address.update(cx, |state, cx| state.select_all(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Up, or Shift+Tab: the row before, or none above the sites visited
+    /// most.
+    fn select_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.omnibox.selected {
+            Some(0) | None if self.omnibox.most_visited => self.deselect_suggestion(window, cx),
+            Some(ix) => self.select_suggestion(ix.saturating_sub(1), window, cx),
+            None => {}
+        }
     }
 
     fn open_suggestion(&mut self, ix: usize, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1271,7 +1334,9 @@ impl Browser {
 
     /// Shift+Delete: removes the selected suggestion's pages from history.
     fn remove_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let selected = self.omnibox.selected;
+        let Some(selected) = self.omnibox.selected else {
+            return false;
+        };
         let Some(row) = self.omnibox.suggestions.rows.get(selected) else {
             return false;
         };
@@ -1280,30 +1345,76 @@ impl Browser {
         }
         let completing = !self.omnibox.suggestions.completion.is_empty();
         let typed = self.omnibox.typed.clone();
+        let most_visited = self.omnibox.most_visited;
         let suggestions = {
             let mut library = library::lock();
             library.remove_history(&row.removes);
-            suggest::suggest(&typed, completing, &library.history, library::now())
+            let now = library::now();
+            if most_visited {
+                Suggestions {
+                    rows: suggest::most_visited(&library.history, now),
+                    completion: String::new(),
+                }
+            } else {
+                suggest::suggest(&typed, completing, &library.history, now)
+            }
         };
         let rows = suggestions.rows.len();
         self.omnibox.suggestions = suggestions;
-        self.select_suggestion(selected.min(rows.saturating_sub(1)), window, cx);
+        if rows == 0 && most_visited {
+            self.deselect_suggestion(window, cx);
+        } else {
+            self.select_suggestion(selected.min(rows.saturating_sub(1)), window, cx);
+        }
         true
     }
 
+    /// A press outside the active tab while its field has focus: once the
+    /// press has been handled, the field gives up the focus, to the page or,
+    /// on a new tab, to nothing. Not for a press on the suggestions (they
+    /// call off `outside_press`), nor one that moved the focus itself, as
+    /// to a page or a new tab's field.
+    fn press_outside_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.get(self.active).map(|tab| tab.id) else {
+            return;
+        };
+        if !self.address_focused(window, cx) {
+            return;
+        }
+        self.outside_press = Some(id);
+        cx.defer_in(window, move |this, window, cx| {
+            if this.outside_press.take() != Some(id)
+                || this.tabs.get(this.active).is_none_or(|tab| tab.id != id)
+                || !this.address_focused(window, cx)
+            {
+                return;
+            }
+            match this.active_view() {
+                Some(view) => {
+                    let page = view.read(cx).focus_handle();
+                    window.focus(&page, cx);
+                }
+                None => window.blur(cx),
+            }
+        });
+    }
+
     /// Escape while editing: back to the page's address, all selected.
+    /// The sites visited most show again, as when the field took focus.
     fn revert_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.omnibox = Omnibox::default();
         self.editing = false;
         self.sync_address(window, cx);
         self.address.update(cx, |state, cx| state.select_all(window, cx));
-        cx.notify();
+        self.show_most_visited(cx);
     }
+
 
     /// Keys for the smart search field's suggestions, ahead of the field's
     /// own: Up and Down (or Tab and Shift+Tab) select, Escape goes back to
     /// what was typed, then to the page's address, Shift+Delete removes a
-    /// suggestion from history and Alt+Enter opens one in a new tab.
+    /// suggestion from history and Alt+Enter opens one in a new tab. The
+    /// same for the sites visited most, where Escape first takes the
+    /// selection away.
     fn intercept_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.address_focused(window, cx) {
             return;
@@ -1321,30 +1432,28 @@ impl Browser {
         self.omnibox.deleting = !modifiers.alt
             && !modifiers.platform
             && (matches!(key, "backspace" | "delete") || (modifiers.control && key == "x"));
-        if !self.editing {
+        let most_visited = self.omnibox.most_visited;
+        if !self.editing && !most_visited {
             return;
         }
         let shown = self.suggestions_shown(window, cx);
         let rows = self.omnibox.suggestions.rows.len();
         let selected = self.omnibox.selected;
+        let next = selected.map_or(0, |ix| (ix + 1).min(rows.saturating_sub(1)));
         match key {
-            "down" if shown && only(false, false) => {
-                self.select_suggestion((selected + 1).min(rows - 1), window, cx)
-            }
-            "tab" if shown && only(false, false) => {
-                self.select_suggestion((selected + 1).min(rows - 1), window, cx)
-            }
-            "up" if shown && only(false, false) => {
-                self.select_suggestion(selected.saturating_sub(1), window, cx)
-            }
-            "tab" if shown && only(true, false) => {
-                self.select_suggestion(selected.saturating_sub(1), window, cx)
-            }
+            "down" | "tab" if shown && only(false, false) => self.select_suggestion(next, window, cx),
+            "up" if shown && only(false, false) => self.select_previous(window, cx),
+            "tab" if shown && only(true, false) => self.select_previous(window, cx),
             "escape" if only(false, false) => {
-                if shown && selected > 0 {
+                if shown && most_visited && selected.is_some() {
+                    self.deselect_suggestion(window, cx)
+                } else if shown && !most_visited && selected.is_some_and(|ix| ix > 0) {
                     self.select_suggestion(0, window, cx)
-                } else {
+                } else if self.editing {
                     self.revert_address(window, cx)
+                } else {
+                    // The field's own Escape: back to the page.
+                    return;
                 }
             }
             "delete" if shown && only(true, false) => {
@@ -1352,9 +1461,10 @@ impl Browser {
                     return;
                 }
             }
-            "enter" if shown && only(false, true) => {
-                self.open_suggestion(selected, true, window, cx)
-            }
+            "enter" if shown && only(false, true) => match selected {
+                Some(ix) => self.open_suggestion(ix, true, window, cx),
+                None => return,
+            },
             _ => return,
         }
         cx.stop_propagation();
@@ -1367,15 +1477,19 @@ impl Browser {
         }
         let look = cx.global::<Look>().clone();
         let tab = self.active_tab_bounds.get();
-        let width = (tab.size.width / px(1.)).clamp(SUGGESTIONS_MIN_WIDTH, SUGGESTIONS_MAX_WIDTH);
-        // Dimmed text: the text mixed into the pill.
-        let dim = look.pill.blend(look.text.opacity(0.6));
-        let rows = self.omnibox.suggestions.rows.iter().enumerate().map(|(ix, row)| {
-            let selected = ix == self.omnibox.selected;
-            let host = url::Url::parse(&row.url)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_string));
-            let favicon = host.as_ref().and_then(|host| self.favicons.get(host)).cloned();
+        let favicons: Vec<_> = {
+            let mut favicons = favicons::lock();
+            let rows = &self.omnibox.suggestions.rows;
+            rows.iter()
+                .map(|row| {
+                    let url = url::Url::parse(&row.url).ok()?;
+                    favicons.get(url.host_str()?)
+                })
+                .collect()
+        };
+        let rows = self.omnibox.suggestions.rows.iter().zip(favicons).enumerate();
+        let rows = rows.map(|(ix, (row, favicon))| {
+            let selected = Some(ix) == self.omnibox.selected;
             let row_group = SharedString::from(format!("suggestion-{ix}"));
             let title_color = if selected {
                 TitleColor::plain(look.text_strong)
@@ -1404,16 +1518,8 @@ impl Browser {
                         .paint(icon(Icon::NoFavicon, toolbar::TAB_ICON))
                         .into_any_element(),
                 });
-            // The main part (a title, a search) and the dimmed rest (an
-            // address), each cut short; the main part leaves the rest room.
-            let (main, rest) = row.text.split_at(row.dim_from.min(row.text.len()));
-            let main = StyledText::new(main.to_string())
-                .with_highlights(bold_styles(&row.bold, 0..main.len()));
-            let rest = (!rest.is_empty()).then(|| {
-                let text = StyledText::new(rest.to_string())
-                    .with_highlights(bold_styles(&row.bold, row.dim_from..row.text.len()));
-                div().flex_1().min_w_0().truncate().text_color(dim).child(text)
-            });
+            let text = StyledText::new(row.text.clone())
+                .with_highlights(bold_styles(&row.bold, 0..row.text.len()));
             div()
                 .id(("suggestion", ix))
                 .group(row_group)
@@ -1424,11 +1530,11 @@ impl Browser {
                 .px(px(TAB_PADDING))
                 .rounded(px(SUGGESTION_RADIUS))
                 .cursor_pointer()
-                .when(selected, |this| {
-                    this.bg(look.tab).text_color(look.text_strong).shadow(toolbar::elevation_1())
-                })
+                // Highlighted as the context menu's rows are (`menu.rs`), the
+                // row chosen with the keys as if hovered.
+                .when(selected, |this| this.bg(look.pill).text_color(look.text_strong))
                 .when(!selected, |this| {
-                    let (hover, strong) = (look.hover, look.text_strong);
+                    let (hover, strong) = (look.pill, look.text_strong);
                     this.hover(move |style| style.bg(hover).text_color(strong))
                 })
                 // On press: the field keeps the keyboard until then.
@@ -1441,34 +1547,25 @@ impl Browser {
                     }),
                 )
                 .child(icon_slot)
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex_shrink(1.)
-                                .min_w_0()
-                                .when(rest.is_some(), |this| this.max_w(relative(0.65)))
-                                .truncate()
-                                .child(main),
-                        )
-                        .children(rest),
-                )
+                .child(div().flex_1().min_w_0().truncate().child(text))
                 .into_any_element()
         });
         let popup = div()
             .id("suggestions")
             .occlude()
-            .w(px(width))
+            // Not a press outside the field (see `press_outside_address`).
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                this.outside_press = None;
+            }))
+            .w(px(SUGGESTIONS_WIDTH))
             .flex()
             .flex_col()
             .p(px(TAB_INSET))
             .gap(px(toolbar::PILL_PADDING))
             .rounded(px(SUGGESTIONS_RADIUS))
-            .bg(look.pill)
-            .shadow_md()
+            // As the context menu: on the toolbar's color, at elevation 3.
+            .bg(look.bar)
+            .shadow(toolbar::elevation_3())
             .font_family(look.font_family.clone())
             .text_size(toolbar::text_size(&look))
             .text_color(look.text)
@@ -1504,8 +1601,9 @@ impl Browser {
             WebViewEvent::Changed => {
                 self.record_visit(view, cx);
                 if self.active_view() == Some(view) {
-                    // Shows a redirect or a new title, unless typed over.
-                    if !self.editing {
+                    // Shows a redirect or a new title, unless typed over or
+                    // one of the sites visited most is picked.
+                    if !self.editing && self.omnibox.selected.is_none() {
                         if self.sync_address(window, cx) && self.address_focused(window, cx) {
                             self.address
                                 .update(cx, |state, cx| state.select_all(window, cx));
@@ -1716,6 +1814,9 @@ impl Browser {
         });
         div()
             .id("active-tab")
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                this.press_outside_address(window, cx)
+            }))
             .relative()
             .flex_none()
             .w(px(width))
@@ -1890,7 +1991,7 @@ impl Browser {
     ) -> AnyElement {
         let tab = &self.tabs[ix];
         let accent = look.accent;
-        let (text, strong, hover) = (look.text, look.text_strong, look.hover);
+        let (text, strong, hover) = (look.text, look.text_strong, tab_hover());
         let narrow = width < tab_widths::TITLED_MIN;
         let tab_group = SharedString::from(format!("tab-{ix}"));
         let title_color = TitleColor::hovered(text, tab_group.clone(), strong);
@@ -2178,7 +2279,7 @@ impl Render for DraggedTab {
                 .pr(px(TAB_PADDING + 5.))
                 .gap(px(TAB_PADDING))
                 .rounded(px(TAB_RADIUS))
-                .bg(look.hover)
+                .bg(tab_hover())
                 .shadow_md()
                 .font_family(look.font_family.clone())
                 .text_size(toolbar::text_size(look))
@@ -2289,17 +2390,21 @@ impl Render for Browser {
             self.parked
                 .retain(|view| view.read(cx).browser_id().is_some_and(|id| downloads.going_in(id)));
         }
+        // The tabs' favicons, for suggestions (see `favicons.rs`).
+        let mut favicons = favicons::lock();
         for tab in &self.tabs {
             let Some(view) = &tab.view else { continue };
             let view = view.read(cx);
             if let Some(favicon) = view.favicon()
                 && let Some(host) = Url::parse(&view.url())
                     .ok()
+                    .filter(|url| matches!(url.scheme(), "http" | "https"))
                     .and_then(|url| url.host_str().map(str::to_string))
             {
-                self.favicons.insert(host, favicon);
+                favicons.seen(&host, &favicon);
             }
         }
+        drop(favicons);
         let (can_go_back, can_go_forward, loading) = self
             .active_view()
             .map(|view| {

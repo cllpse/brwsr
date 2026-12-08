@@ -23,7 +23,7 @@ adblock = { version = "0.13", default-features = false, features = [
     "full-regex-handling",
 ] }
 futures = "0.3"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 # The ad blocker's messages with the page (src/adblock.rs), extension
 # manifests (src/extensions.rs), and history and bookmarks (src/library.rs).

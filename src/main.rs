@@ -25,6 +25,7 @@ mod dmabuf;
 mod downloads;
 mod extensions;
 mod fades;
+mod favicons;
 mod frame_rate;
 mod keys;
 mod library;
@@ -67,6 +68,11 @@ fn main() {
     cef_app::initialize(&args);
     adblock::start();
     extensions::start();
+    // Favicons of sites gone from history and bookmarks, as of last time.
+    std::thread::spawn(|| {
+        let keep = library::lock().hosts();
+        favicons::lock().prune(&keep);
+    });
     corners::init();
 
     gpui_kit::application()

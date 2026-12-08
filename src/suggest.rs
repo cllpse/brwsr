@@ -17,9 +17,15 @@
 //! - Google's result pages show as their searches, not as pages.
 //! - At most [`MAX_ROWS`]. Matched words are bold; in searches, the part
 //!   not typed is.
+//!
+//! Before anything is typed, the field lists the sites visited most
+//! ([`most_visited`]).
 
 use crate::{library::Visited, pages};
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ops::Range,
+};
 use url::Url;
 
 pub const SEARCH_URL: &str = "https://www.google.com/search";
@@ -29,8 +35,6 @@ pub const MAX_ROWS: usize = 8;
 const MAX_SEARCHES: usize = 3;
 /// How much more a typed visit counts than a visit from a link.
 const TYPED_WEIGHT: f32 = 20.;
-/// Between a page's title and its address in a row.
-pub const SEPARATOR: &str = " — ";
 
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
@@ -53,10 +57,9 @@ pub struct Suggestion {
     pub url: String,
     /// What the field shows while it's selected.
     pub fill: String,
-    /// The row's text. From `dim_from` on it's dimmed: a page's address
-    /// after its title, or "Google Search".
+    /// The row's text: a page's title, or its address where it has none;
+    /// a search's terms; an address as typed.
     pub text: String,
-    pub dim_from: usize,
     /// The bold parts of `text`, in order, not overlapping.
     pub bold: Vec<Range<usize>>,
     /// The history entries Shift+Delete removes.
@@ -90,8 +93,7 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Sug
         kind: Kind::Search,
         url: search_url(query),
         fill: text.to_string(),
-        text: format!("{query}{SEPARATOR}Google Search"),
-        dim_from: query.len(),
+        text: query.to_string(),
         bold: Vec::new(),
         removes: Vec::new(),
     };
@@ -120,7 +122,6 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Sug
                 url: url.clone(),
                 fill: text.to_string(),
                 text: query.to_string(),
-                dim_from: query.len(),
                 bold: Vec::new(),
                 removes: Vec::new(),
             },
@@ -145,6 +146,53 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Sug
     rows.extend(matches.into_iter().map(|(_, row)| row));
     rows.truncate(MAX_ROWS);
     Suggestions { rows, completion }
+}
+
+/// The sites visited most, for the field before anything is typed in it:
+/// each site once, as its root page if that was visited, else its page
+/// visited most, ranked by all its pages' frecency together. Google's
+/// result pages aren't sites, nor are brwsr's own pages. At most
+/// [`MAX_ROWS`]; a row removes all its site's pages from history.
+pub fn most_visited(history: &[Visited], now: u64) -> Vec<Suggestion> {
+    let own = format!("{}:", pages::SCHEME);
+    // By host: the pages' frecency together, the page to show, every page.
+    let mut sites: HashMap<String, (f32, Page, Vec<String>)> = HashMap::new();
+    for entry in history {
+        if search_terms(&entry.url).is_some() || entry.url.starts_with(&own) {
+            continue;
+        }
+        let page = Page::new(entry, now);
+        // Pages without a host (files) are each their own.
+        let site = match page.host() {
+            "" => entry.url.clone(),
+            host => host.to_string(),
+        };
+        match sites.entry(site) {
+            Entry::Vacant(vacant) => {
+                vacant.insert((page.frecency, page, vec![entry.url.clone()]));
+            }
+            Entry::Occupied(mut occupied) => {
+                let (frecency, shown, urls) = occupied.get_mut();
+                *frecency += page.frecency;
+                urls.push(entry.url.clone());
+                if (page.is_root(), page.frecency) > (shown.is_root(), shown.frecency) {
+                    *shown = page;
+                }
+            }
+        }
+    }
+    let mut sites: Vec<_> = sites.into_values().collect();
+    sites.sort_by(|(a, a_page, _), (b, b_page, _)| {
+        b.total_cmp(a).then(a_page.entry.url.cmp(&b_page.entry.url))
+    });
+    sites
+        .into_iter()
+        .take(MAX_ROWS)
+        .map(|(_, page, urls)| Suggestion {
+            removes: urls,
+            ..page.row(&[], &[])
+        })
+        .collect()
 }
 
 /// A page in history, ready to match.
@@ -173,6 +221,11 @@ impl<'a> Page<'a> {
 
     fn host(&self) -> &str {
         &self.shown.lower[..self.host_end]
+    }
+
+    /// Whether it's a site's root page.
+    fn is_root(&self) -> bool {
+        self.host_end == self.shown.text.len()
     }
 
     /// The score and the row when every term matches.
@@ -213,7 +266,7 @@ impl<'a> Page<'a> {
         }
         topicality /= terms.len() as f32;
         // A site's root page before its deeper ones.
-        let root = if self.host_end == self.shown.text.len() { 1.1 } else { 1. };
+        let root = if self.is_root() { 1.1 } else { 1. };
         Some((topicality * self.frecency * root, self.row(&url_bold, &title_bold)))
     }
 
@@ -221,20 +274,16 @@ impl<'a> Page<'a> {
     fn row(&self, url_bold: &[Range<usize>], title_bold: &[Range<usize>]) -> Suggestion {
         let shown = &self.shown.text;
         let title = &self.title.text;
-        let (text, dim_from, bold) = if title.is_empty() || title == shown {
-            (shown.clone(), shown.len(), merge(url_bold.to_vec()))
+        let (text, bold) = if title.is_empty() || title == shown {
+            (shown.clone(), merge(url_bold.to_vec()))
         } else {
-            let offset = title.len() + SEPARATOR.len();
-            let mut bold = title_bold.to_vec();
-            bold.extend(url_bold.iter().map(|range| range.start + offset..range.end + offset));
-            (format!("{title}{SEPARATOR}{shown}"), title.len(), merge(bold))
+            (title.clone(), merge(title_bold.to_vec()))
         };
         Suggestion {
             kind: Kind::Page,
             url: self.entry.url.clone(),
             fill: shown.clone(),
             text,
-            dim_from,
             bold,
             removes: vec![self.entry.url.clone()],
         }
@@ -283,7 +332,6 @@ fn inline(typed: &str, pages: &[Page], now: u64) -> Option<(String, Suggestion)>
                     url: root,
                     fill: String::new(),
                     text: host.to_string(),
-                    dim_from: host.len(),
                     bold: Vec::new(),
                     removes: Vec::new(),
                 }
@@ -365,7 +413,6 @@ fn past_searches(typed: &str, history: &[Visited], now: u64) -> Vec<Suggestion> 
                 kind: Kind::PastSearch,
                 url: search_url(&terms),
                 fill: terms.clone(),
-                dim_from: terms.len(),
                 bold: (typed_end < terms.len())
                     .then_some(typed_end..terms.len())
                     .into_iter()
@@ -578,6 +625,28 @@ mod tests {
     }
 
     #[test]
+    fn lists_the_sites_visited_most_once_each() {
+        let history = [
+            visited("https://docs.rs/gpui", "gpui - Rust", 3, 0, 1),
+            visited("https://docs.rs/", "Docs.rs", 1, 0, 1),
+            visited("https://zed.dev/blog/gpui", "Zed's GPUI framework", 30, 0, 1),
+            visited("https://zed.dev/blog", "Blog", 2, 0, 1),
+            visited("https://example.com/", "Example", 1, 0, 100),
+            visited("https://www.google.com/search?q=gpui", "gpui - Google Search", 50, 0, 1),
+            visited("brwsr://history/", "History", 50, 0, 1),
+        ];
+        let rows = most_visited(&history, NOW);
+        let shown: Vec<&str> = rows.iter().map(|row| row.url.as_str()).collect();
+        // A site's root where it was visited, else its page visited most.
+        assert_eq!(
+            shown,
+            ["https://zed.dev/blog/gpui", "https://docs.rs/", "https://example.com/"]
+        );
+        assert_eq!(rows[1].text, "Docs.rs");
+        assert_eq!(rows[1].removes, ["https://docs.rs/gpui", "https://docs.rs/"]);
+    }
+
+    #[test]
     fn interprets_what_is_typed() {
         assert_eq!(to_url("example.com"), "https://example.com/");
         assert_eq!(to_url("localhost:3000"), "http://localhost:3000/");
@@ -652,9 +721,9 @@ mod tests {
             ["https://zed.dev/blog/gpui", "https://docs.rs/gpui"]
         );
         let zed = &suggestions.rows[1];
-        assert_eq!(zed.text, "Zed's GPUI framework — zed.dev/blog/gpui");
+        assert_eq!(zed.text, "Zed's GPUI framework");
         let bold: Vec<&str> = zed.bold.iter().map(|range| &zed.text[range.clone()]).collect();
-        assert_eq!(bold, ["GPUI", "gpui"]);
+        assert_eq!(bold, ["GPUI"]);
         // Every word must match.
         assert_eq!(suggest("gpui blog", true, &history, NOW).rows.len(), 2);
     }
@@ -679,7 +748,7 @@ mod tests {
         let history = [visited("https://example.com/", "Example Domain", 1, 0, 0)];
         let suggestions = suggest("example.com", false, &history, NOW);
         assert_eq!(suggestions.rows[0].kind, Kind::Page);
-        assert_eq!(suggestions.rows[0].text, "Example Domain — example.com");
+        assert_eq!(suggestions.rows[0].text, "Example Domain");
         assert_eq!(suggestions.rows.len(), 2);
     }
 }

@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    collections::HashSet,
     fs,
     path::PathBuf,
     sync::{LazyLock, Mutex, MutexGuard},
@@ -140,11 +141,29 @@ impl Library {
     pub fn remove_history(&mut self, urls: &[String]) {
         self.history.retain(|entry| !urls.contains(&entry.url));
         self.save_history();
+        self.prune_favicons();
     }
 
     pub fn remove_bookmarks(&mut self, urls: &[String]) {
         self.bookmarks.retain(|bookmark| !urls.contains(&bookmark.url));
         self.save_bookmarks();
+        self.prune_favicons();
+    }
+
+    /// The hosts of history's pages and the bookmarks.
+    pub fn hosts(&self) -> HashSet<String> {
+        let urls = self.history.iter().map(|entry| &entry.url);
+        urls.chain(self.bookmarks.iter().map(|bookmark| &bookmark.url))
+            .filter_map(|url| url::Url::parse(url).ok()?.host_str().map(str::to_string))
+            .collect()
+    }
+
+    /// Removed pages' sites keep their favicons only while other pages of
+    /// theirs are left (see `favicons.rs`).
+    fn prune_favicons(&self) {
+        if self.persist {
+            crate::favicons::lock().prune(&self.hosts());
+        }
     }
 
     fn save_history(&self) {

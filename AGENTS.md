@@ -8,7 +8,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 - One brwsr runs per profile: a second launch on the same profile hands its URLs to the running one (`cef_app::ProcessHandler`) and exits. So `./run.sh` while the installed brwsr is running only opens a tab there; quit it first, or give the dev build a throwaway profile (below).
 - The first build downloads CEF 158 (about 1.6 GB) into `.cef/` (`CEF_PATH` in `.cargo/config.toml`), outside `target/` so `cargo clean` keeps it.
 - The tests link libcef.so and find it in `target/bundle-release`, where `./run.sh` puts it: `LD_LIBRARY_PATH=target/bundle-release cargo test --release`. They and `cargo clippy --release --all-targets` are clean; keep them so. One ad block test needs the network and is ignored by default (add `adblock -- --ignored --nocapture`).
-- The profile is `~/.local/share/brwsr`: CEF's data, and `history.json`, `bookmarks.json`, `downloads.json` and `settings.json`. For a throwaway one, set `XDG_DATA_HOME`; downloads go to `XDG_DOWNLOAD_DIR` in `$XDG_CONFIG_HOME/user-dirs.dirs` (link `fontconfig` into a throwaway `XDG_CONFIG_HOME` to keep the font).
+- The profile is `~/.local/share/brwsr`: CEF's data, `history.json`, `bookmarks.json`, `downloads.json` and `settings.json`, and the sites' favicons in `favicons/`. For a throwaway one, set `XDG_DATA_HOME`; downloads go to `XDG_DOWNLOAD_DIR` in `$XDG_CONFIG_HOME/user-dirs.dirs` (link `fontconfig` into a throwaway `XDG_CONFIG_HOME` to keep the font).
 - The tree isn't formatted with `cargo fmt` as a whole: match the style around a change, and use rustfmt on new files.
 - Tested only on Omarchy (Hyprland), an AMD Radeon 780M (RADV) and a 4K 165 Hz display. `dmabuf.rs` resolves CEF's implicit buffer layout with amdgpu's tiling info; other GPUs are untested.
 
@@ -30,6 +30,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/toolbar.rs`, `src/theme.rs`, `src/menu.rs` | Toolbar pieces and icons (`assets/icons`), colors and font from the Omarchy theme, the context menu. |
 | `src/suggest.rs` | Smart Search suggestions and inline completion. |
 | `src/library.rs` | History and bookmarks; reading and saving the profile's JSON files. |
+| `src/favicons.rs` | Sites' favicons by host, kept in the profile for suggestions, while history or bookmarks have the host. |
 | `src/settings.rs` | Settings: the toolbar's position, and which of its buttons show. |
 | `src/downloads.rs` | Downloads: the download folder, file names, the list, cancelling, opening files. |
 | `src/pages.rs` | The `brwsr://` pages: history, bookmarks, downloads and settings, and the requests they post. |
@@ -47,7 +48,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 - CEF runs its own UI thread (`multi_threaded_message_loop`). Handlers run there and never touch `State`: they send closures to the inbox, which GPUI's thread applies in order before `webview::flush_all` lets the views react. Only the view's size and scale and the newest frame are shared directly (`Shared`, behind mutexes), because CEF asks for them and waits.
 - GPUI's thread calls CEF's browser, host and frame methods directly; CEF posts them to its thread. Creating a browser has to happen on CEF's thread (`cef_app::on_ui_thread`). GPUI's thread may wait on CEF's, never the reverse, so nothing deadlocks.
 - A frame comes across as a duplicate of its dmabuf's fd (`dmabuf::PaintedBuffer`). Only a tab's newest frame waits, so a busy GPUI thread skips to the latest.
-- The library, settings and downloads sit behind mutexes: the `brwsr://` pages read and change them on CEF's IO thread, the download handler on CEF's UI thread, and GPUI's thread reads them as it draws. A change the toolbar shows calls `toolbar::changed`, which redraws the windows (`refresh_windows` redraws cached views too). Take the settings lock before the downloads lock where both are needed (`Shown::read` in `browser.rs`).
+- The library, settings and downloads sit behind mutexes: the `brwsr://` pages read and change them on CEF's IO thread, the download handler on CEF's UI thread, and GPUI's thread reads them as it draws. A change the toolbar shows calls `toolbar::changed`, which redraws the windows (`refresh_windows` redraws cached views too). Take the settings lock before the downloads lock where both are needed (`Shown::read` in `browser.rs`), and the library's before the favicons' (`Library::prune_favicons`).
 
 ## Environment switches
 
