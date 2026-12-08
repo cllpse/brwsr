@@ -451,8 +451,12 @@ struct RightHold {
     fired: bool,
 }
 
-/// How long the right button is held on a tab to close the others.
-const HOLD_TO_CLOSE_OTHERS: Duration = Duration::from_millis(1500);
+/// How long the right button is held on a tab to close the others: as long
+/// as a finger held on an iPhone's Home screen icon before the icons began to
+/// wiggle for editing, about a second (Apple gives no figure; guides from
+/// the iPhone 3G on say so). Since Haptic Touch (iOS 13) that hold first
+/// opens a menu and takes 2-3 s, too slow here; it was 1.5 s.
+const HOLD_TO_CLOSE_OTHERS: Duration = Duration::from_millis(1000);
 
 /// How long a click on a tab waits for a second to make it a double-click:
 /// GPUI's double-click time on Linux is 400 ms between presses, and a
