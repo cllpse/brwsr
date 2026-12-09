@@ -204,7 +204,7 @@ struct Tab {
     /// Whether the tab's next page came from the smart search field, which
     /// history counts as typed.
     typed: bool,
-    /// Opened, and not yet in front: its title takes the accent color, to
+    /// Opened, and not yet in front: it shows a mark beside its icon, to
     /// tell it from the tabs looked at.
     fresh: bool,
     _subscription: Option<Subscription>,
@@ -886,11 +886,19 @@ impl Browser {
         }
     }
 
-    /// Whether inactive tab `ix` shows a speaker beside its icon: its page
-    /// is playing sound.
-    fn tab_audible(&self, ix: usize, cx: &App) -> bool {
-        ix != self.active
-            && self.tabs[ix].view.as_ref().is_some_and(|view| view.read(cx).is_audible())
+    /// The marks inactive tab `ix` shows beside its icon, in order: a
+    /// speaker while its page plays sound, and an asterisk while it's new
+    /// (opened, and not yet in front).
+    fn tab_marks(&self, ix: usize, cx: &App) -> Vec<Icon> {
+        if ix == self.active {
+            return Vec::new();
+        }
+        let tab = &self.tabs[ix];
+        let audible = tab.view.as_ref().is_some_and(|view| view.read(cx).is_audible());
+        [(audible, Icon::Sound), (tab.fresh, Icon::Fresh)]
+            .into_iter()
+            .filter_map(|(shown, mark)| shown.then_some(mark))
+            .collect()
     }
 
     fn dragged_tab(&self, ix: usize, look: &Look, cx: &App) -> DraggedTab {
@@ -898,7 +906,7 @@ impl Browser {
         DraggedTab {
             id: tab.id,
             icon: self.tab_icon(ix, cx),
-            audible: self.tab_audible(ix, cx),
+            marks: self.tab_marks(ix, cx),
             title: tab.title(cx).into(),
             look: look.clone(),
             shift: px(0.),
@@ -2047,9 +2055,8 @@ impl Browser {
         let narrow = width < tab_widths::TITLED_MIN;
         let tab_group = SharedString::from(format!("tab-{ix}"));
         let title_color = TitleColor::hovered(text, tab_group.clone(), strong);
-        // The speaker stands out in the accent, until the tab is hovered.
-        let sound_color = TitleColor::hovered(accent, tab_group.clone(), strong);
-        let title_group = tab_group.clone();
+        // The marks stand out in the accent, until the tab is hovered.
+        let mark_color = TitleColor::hovered(accent, tab_group.clone(), strong);
         let base = div()
             .id(("tab", ix))
             .group(tab_group)
@@ -2104,18 +2111,22 @@ impl Browser {
             })
             .on_drag_move(cx.listener(move |this, event, _, cx| this.drag_over_tab(ix, event, cx)));
         let tab_icon = self.tab_icon(ix, cx);
-        let audible = self.tab_audible(ix, cx);
+        let marks = self.tab_marks(ix, cx);
         if narrow {
-            // Room for one icon, or both: the speaker over the favicon.
-            let both = width >= 2. * toolbar::TAB_ICON + SOUND_GAP + TAB_PADDING;
+            // As many icons as there's room for, the marks before the
+            // favicon, and the last of them first.
+            let fits = |n: usize| {
+                width >= n as f32 * toolbar::TAB_ICON + (n - 1) as f32 * MARK_GAP + TAB_PADDING
+            };
+            let shown = (1..=marks.len() + 1).rev().find(|&n| fits(n)).unwrap_or(1);
             return base
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(if audible && !both {
-                    sound_icon(&sound_color)
+                .child(if shown > marks.len() {
+                    tab_icon.render_with_marks(&marks, &title_color, &mark_color)
                 } else {
-                    tab_icon.render_with_sound(audible, &title_color, &sound_color)
+                    mark_row(&marks[marks.len() - shown..], &mark_color)
                 })
                 .into_any_element();
         }
@@ -2126,11 +2137,7 @@ impl Browser {
             .pr(px(TAB_PADDING + 5.))
             .gap(px(TAB_PADDING))
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(SOUND_GAP))
+                icon_row()
                     .child(
                         div()
                             .relative()
@@ -2182,23 +2189,9 @@ impl Browser {
                                 )
                             }),
                     )
-                    .when(audible, |this| this.child(sound_icon(&sound_color))),
+                    .children(marks.iter().map(|&mark| mark_icon(mark, &mark_color))),
             )
-            .child(
-                div()
-                    // Text takes its color as it's laid out, where only an
-                    // element with an id knows its group is hovered.
-                    .id(("tab-title", ix))
-                    .min_w_0()
-                    .truncate()
-                    // Opened and not yet looked at: the title alone takes the
-                    // accent, and only until the tab is hovered.
-                    .when(tab.fresh, |this| {
-                        this.text_color(accent)
-                            .group_hover(title_group, move |style| style.text_color(strong))
-                    })
-                    .child(tab.title(cx)),
-            )
+            .child(div().min_w_0().truncate().child(tab.title(cx)))
             .into_any_element()
     }
 }
@@ -2235,16 +2228,11 @@ impl TabIcon {
             })
     }
 
-    /// The icon in the title's color, and beside it a speaker in `sound` if
-    /// `audible`.
-    fn render_with_sound(&self, audible: bool, color: &TitleColor, sound: &TitleColor) -> Div {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(SOUND_GAP))
+    /// The icon in the title's color, and after it `marks` in theirs.
+    fn render_with_marks(&self, marks: &[Icon], color: &TitleColor, mark_color: &TitleColor) -> Div {
+        icon_row()
             .child(self.render(color))
-            .when(audible, |this| this.child(sound_icon(sound)))
+            .children(marks.iter().map(|&mark| mark_icon(mark, mark_color)))
     }
 }
 
@@ -2279,19 +2267,30 @@ impl TitleColor {
     }
 }
 
-/// Between a tab's icon and its speaker: their slots' margins make the
-/// space between them look like the title's gap.
-const SOUND_GAP: f32 = 4.;
+/// Between a tab's icon and its marks: their slots' margins make the space
+/// between them look like the title's gap.
+const MARK_GAP: f32 = 4.;
 
-/// A speaker, on an inactive tab playing sound, in a slot like the icon's.
-fn sound_icon(color: &TitleColor) -> Div {
+/// A mark on an inactive tab (see `Browser::tab_marks`), in a slot like the
+/// icon's.
+fn mark_icon(mark: Icon, color: &TitleColor) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(px(toolbar::TAB_ICON))
-        .child(color.paint(icon(Icon::Sound, toolbar::TAB_ICON)))
+        .child(color.paint(icon(mark, toolbar::TAB_ICON)))
+}
+
+/// `marks` in a row, spaced as beside a tab's icon.
+fn mark_row(marks: &[Icon], color: &TitleColor) -> Div {
+    icon_row().children(marks.iter().map(|&mark| mark_icon(mark, color)))
+}
+
+/// A tab's icon and marks, side by side.
+fn icon_row() -> Div {
+    div().flex().flex_none().items_center().gap(px(MARK_GAP))
 }
 
 /// A tab being dragged, and how it looks under the pointer meanwhile.
@@ -2299,7 +2298,7 @@ fn sound_icon(color: &TitleColor) -> Div {
 struct DraggedTab {
     id: u64,
     icon: TabIcon,
-    audible: bool,
+    marks: Vec<Icon>,
     title: SharedString,
     look: Look,
     /// How far right of where the tab started to draw it.
@@ -2339,7 +2338,7 @@ impl Render for DraggedTab {
                 .child({
                     // Held, it's hovered.
                     let color = TitleColor::plain(look.text_strong);
-                    self.icon.render_with_sound(self.audible, &color, &color)
+                    self.icon.render_with_marks(&self.marks, &color, &color)
                 })
                 .child(div().min_w_0().truncate().child(self.title.clone())),
         )
