@@ -20,6 +20,7 @@ mod audio;
 mod browser;
 mod cef_app;
 mod client;
+mod clipboard;
 mod corners;
 mod dmabuf;
 mod downloads;
@@ -86,6 +87,7 @@ fn main() {
                 .with_idle_timeout(std::time::Duration::from_secs(10));
             gpui_kit::component::Theme::sync_base(cx);
             theme::init(cx);
+            clipboard::init(cx);
             browser::init(cx);
             client::start_inbox(webview::flush_all, cx);
             cx.on_window_closed(|cx, _| {

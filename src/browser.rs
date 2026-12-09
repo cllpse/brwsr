@@ -23,7 +23,7 @@ use crate::{
     menu::ContextMenu,
     suggest::{self, Kind, Suggestions, search_url, to_url},
     tab_widths::{self, Target},
-    webview::{RightClick, WebView, WebViewEvent},
+    webview::{EditCommand, RightClick, WebView, WebViewEvent},
 };
 use gpui_kit::{
     component::{
@@ -634,8 +634,10 @@ impl Browser {
     }
 
     /// Handles a right-click in the page: a link opens in a new tab right
-    /// away; selected text gets a menu to copy it or search for it. Nothing
-    /// happens for anything else.
+    /// away. A text field gets a menu of the editing commands it allows
+    /// (Chromium's own menu can't show for an off-screen browser), and
+    /// selected text elsewhere one to copy it; selected text can be searched
+    /// for too. Nothing happens for anything else.
     fn on_right_click(
         &mut self,
         view: &Entity<WebView>,
@@ -648,22 +650,47 @@ impl Browser {
             return;
         }
         let search = click.selection.split_whitespace().collect::<Vec<_>>().join(" ");
-        if search.is_empty() {
+        let commands: Vec<_> = match click.editing {
+            Some(editing) => [
+                EditCommand::Undo,
+                EditCommand::Redo,
+                EditCommand::Cut,
+                EditCommand::Copy,
+                EditCommand::Paste,
+                EditCommand::SelectAll,
+            ]
+            .into_iter()
+            .filter(|&command| editing.can(command))
+            .collect(),
+            None if !search.is_empty() => vec![EditCommand::Copy],
+            None => Vec::new(),
+        };
+        if commands.is_empty() && search.is_empty() {
             return;
         }
         let this = cx.entity().downgrade();
-        let copy = click.clone();
-        let label = format!(
-            "Search Google for “{}”",
-            ellipsize(&search, SEARCH_LABEL_CHARS)
-        );
         let menu = cx.new(|cx| {
-            ContextMenu::new(cx)
-                .item("Copy", move |_, _| copy.copy())
-                .item(label, move |window, cx| {
+            let mut menu = ContextMenu::new(cx);
+            for command in commands {
+                let click = click.clone();
+                menu = menu.item(command.label(), move |_, cx| {
+                    if let EditCommand::Paste = command {
+                        crate::clipboard::offer_to_pages(cx);
+                    }
+                    click.run(command);
+                });
+            }
+            if !search.is_empty() {
+                let label = format!(
+                    "Search Google for “{}”",
+                    ellipsize(&search, SEARCH_LABEL_CHARS)
+                );
+                menu = menu.item(label, move |window, cx| {
                     let url = search_url(&search);
                     let _ = this.update(cx, |this, cx| this.open_tab(Some(url), window, cx));
-                })
+                });
+            }
+            menu
         });
         menu.focus_handle(cx).focus(window, cx);
         let page = view.read(cx).focus_handle();

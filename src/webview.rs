@@ -75,14 +75,66 @@ pub struct RightClick {
     pub selection: String,
     /// The link clicked, if any.
     pub link: Option<String>,
+    /// What the editable field clicked allows, if it was one.
+    pub editing: Option<Editing>,
     frame: Option<cef::Frame>,
 }
 
+/// What an editable field right-clicked allows, as Chromium says.
+#[derive(Clone, Copy)]
+pub struct Editing(u32);
+
+impl Editing {
+    pub fn can(self, command: EditCommand) -> bool {
+        let flag = match command {
+            EditCommand::Undo => cef::sys::cef_context_menu_edit_state_flags_t::CM_EDITFLAG_CAN_UNDO,
+            EditCommand::Redo => cef::sys::cef_context_menu_edit_state_flags_t::CM_EDITFLAG_CAN_REDO,
+            EditCommand::Cut => cef::sys::cef_context_menu_edit_state_flags_t::CM_EDITFLAG_CAN_CUT,
+            EditCommand::Copy => cef::sys::cef_context_menu_edit_state_flags_t::CM_EDITFLAG_CAN_COPY,
+            EditCommand::Paste => cef::sys::cef_context_menu_edit_state_flags_t::CM_EDITFLAG_CAN_PASTE,
+            EditCommand::SelectAll => {
+                cef::sys::cef_context_menu_edit_state_flags_t::CM_EDITFLAG_CAN_SELECT_ALL
+            }
+        };
+        self.0 & flag.0 != 0
+    }
+}
+
+/// The page's editing commands, as its keyboard shortcuts run them.
+#[derive(Clone, Copy)]
+pub enum EditCommand {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl EditCommand {
+    pub fn label(self) -> &'static str {
+        match self {
+            EditCommand::Undo => "Undo",
+            EditCommand::Redo => "Redo",
+            EditCommand::Cut => "Cut",
+            EditCommand::Copy => "Copy",
+            EditCommand::Paste => "Paste",
+            EditCommand::SelectAll => "Select All",
+        }
+    }
+}
+
 impl RightClick {
-    /// Copies the selection, like Ctrl+C in the page.
-    pub fn copy(&self) {
-        if let Some(frame) = &self.frame {
-            frame.copy();
+    /// Runs `command` in the frame clicked, like its shortcut in the page.
+    pub fn run(&self, command: EditCommand) {
+        let Some(frame) = &self.frame else { return };
+        match command {
+            EditCommand::Undo => frame.undo(),
+            EditCommand::Redo => frame.redo(),
+            EditCommand::Cut => frame.cut(),
+            EditCommand::Copy => frame.copy(),
+            EditCommand::Paste => frame.paste(),
+            EditCommand::SelectAll => frame.select_all(),
         }
     }
 }
@@ -539,6 +591,7 @@ impl WebView {
                 ),
                 selection: request.selection,
                 link: request.link,
+                editing: request.editing.map(Editing),
                 frame: request.frame,
             }));
         }
@@ -916,6 +969,9 @@ impl Render for WebView {
                     this.exit_fullscreen();
                     cx.stop_propagation();
                     return;
+                }
+                if keys::is_paste(&event.keystroke) {
+                    crate::clipboard::offer_to_pages(cx);
                 }
                 if let Some(host) = this.host() {
                     for key in keys::key_events(&event.keystroke, true, event.is_held) {

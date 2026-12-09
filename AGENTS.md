@@ -37,6 +37,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/adblock.rs` | Ad and tracker blocking: lists, the engine, request and cosmetic filtering. |
 | `src/extensions.rs`, `src/extensions/tabs.js` | Proton Pass from the Chrome Web Store, and the shim that opens its tabs as ours. |
 | `src/audio.rs` | Which tabs are audible, through a script in each frame. |
+| `src/clipboard.rs` | Text between Chromium's X11 clipboard and the desktop's, on a thread with its own X11 connection. |
 | `src/keys.rs` | GPUI key and mouse events to CEF's. |
 | `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to draw external textures and report when something covers them; `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
 | `packaging/`, `package.sh` | The release: `.desktop` entry, `install.sh`, license notices. |

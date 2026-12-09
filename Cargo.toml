@@ -43,6 +43,9 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 # Installs extensions from the Chrome Web Store (src/extensions.rs).
 base64 = "0.22"
+# Carries text between Chromium's X11 clipboard and the desktop's
+# (src/clipboard.rs). GPUI's X11 backend builds it already.
+x11rb = { version = "0.13", features = ["xfixes"] }
 sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 

@@ -38,6 +38,18 @@ pub fn modifiers(modifiers: &Modifiers, pressed_button: Option<MouseButton>) -> 
     flags
 }
 
+/// Whether `keystroke` pastes in a page: Ctrl+V, Ctrl+Shift+V (as plain
+/// text) or Shift+Insert.
+pub fn is_paste(keystroke: &Keystroke) -> bool {
+    let modifiers = &keystroke.modifiers;
+    let others = modifiers.alt || modifiers.platform || modifiers.function;
+    match keystroke.key.as_str() {
+        "v" => modifiers.control && !others,
+        "insert" => modifiers.shift && !modifiers.control && !others,
+        _ => false,
+    }
+}
+
 /// The CEF events for a key press (`down`) or release.
 pub fn key_events(keystroke: &Keystroke, down: bool, is_held: bool) -> Vec<cef::KeyEvent> {
     let mut flags = modifiers(&keystroke.modifiers, None);

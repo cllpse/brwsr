@@ -178,6 +178,9 @@ pub struct ContextMenuRequest {
     pub selection: String,
     /// The link clicked, if any.
     pub link: Option<String>,
+    /// What the editable field clicked allows, if it was one: Chromium's
+    /// `CM_EDITFLAG_*` bits.
+    pub editing: Option<u32>,
     /// The frame clicked in, which has the selection.
     pub frame: Option<Frame>,
 }
@@ -737,6 +740,7 @@ wrap_context_menu_handler! {
                 position: (params.xcoord(), params.ycoord()),
                 selection: text(params.selection_text()),
                 link: Some(text(params.link_url())).filter(|url| !url.is_empty()),
+                editing: (params.is_editable() != 0).then(|| params.edit_state_flags().as_ref().0),
                 frame: frame.map(|frame| frame.clone()),
             };
             self.handlers.update(move |state| state.context_menu = Some(request));
