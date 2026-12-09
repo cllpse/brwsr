@@ -14,6 +14,7 @@
 //!                             Chromium's buffer directly (see dmabuf.rs)
 //!   BRWSR_NO_SUBSURFACE=1   draw pages through GPUI instead of handing
 //!                             frames to the compositor (see subsurface.rs)
+//!   BRWSR_PERF_LOG=1        write a performance log (see perf.rs)
 
 mod adblock;
 mod audio;
@@ -33,6 +34,7 @@ mod library;
 mod menu;
 mod motion;
 mod pages;
+mod perf;
 mod settings;
 mod subsurface;
 mod suggest;
@@ -67,6 +69,9 @@ fn main() {
         std::process::exit(code);
     }
     cef_app::initialize(&args);
+    // After CEF's start, which ends a launch that hands its URLs to a
+    // running brwsr.
+    perf::init();
     adblock::start();
     extensions::start();
     // Favicons of sites gone from history and bookmarks, as of last time.
@@ -92,6 +97,9 @@ fn main() {
             client::start_inbox(webview::flush_all, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
+                    // The performance log ends with the browsing: what
+                    // follows is shutting down.
+                    perf::finish();
                     webview::close_all(cx);
                     cx.quit();
                 }

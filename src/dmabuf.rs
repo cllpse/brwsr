@@ -292,6 +292,7 @@ impl FrameTexture {
         }
         let modifier = self.resolve_modifier(info, (size.width, size.height, format.1))?;
         let texture = unsafe { self.import(info, size, format, modifier) }?;
+        crate::perf::imported();
         if self.imports.len() >= MAX_IMPORTS
             && let Some(oldest) = (0..self.imports.len()).min_by_key(|&i| self.imports[i].last_used)
         {

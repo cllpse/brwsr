@@ -286,6 +286,8 @@ fn navigate(
 
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::drawn();
+        let _render = crate::perf::time(crate::perf::Section::Render);
         let browser = &self.browser;
         let bar = cx.global::<Look>().bar;
         let page_fullscreen = browser.update(cx, |browser, cx| browser.page_fullscreen(window, cx));
@@ -2428,6 +2430,7 @@ fn tab_gap(
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _render = crate::perf::time(crate::perf::Section::Render);
         let look = cx.global::<Look>().clone();
         // The tab in front has been seen, however it got there: tabs opened
         // together are each made active in turn, without being drawn.

@@ -673,16 +673,24 @@ impl Dispatch<WpPresentationFeedback, Feedback> for Registry {
                 flags,
                 ..
             } => {
-                // Only frames shown at a vblank tell where the vblanks are.
                 let flags = flags.into_result().map(|kind| kind.bits()).unwrap_or(0);
+                let seconds = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+                let presented = seconds * 1_000_000_000 + u64::from(tv_nsec);
+                if state.monotonic_clock {
+                    let zero_copy = flags & wp_presentation_feedback::Kind::ZeroCopy.bits() != 0;
+                    let shown = (presented, u64::from(refresh), zero_copy);
+                    crate::perf::presented(feedback.committed, Some(shown));
+                }
+                // Only frames shown at a vblank tell where the vblanks are.
                 if flags & wp_presentation_feedback::Kind::Vsync.bits() == 0 {
                     return;
                 }
-                let seconds = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
-                let presented = seconds * 1_000_000_000 + u64::from(tv_nsec);
                 Some((presented, u64::from(refresh)))
             }
-            wp_presentation_feedback::Event::Discarded => None,
+            wp_presentation_feedback::Event::Discarded => {
+                crate::perf::presented(feedback.committed, None);
+                None
+            }
             _ => return,
         };
         // Times on another clock than ours are no use.

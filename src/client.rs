@@ -104,10 +104,14 @@ pub fn start_inbox(after: fn(&mut gpui_kit::App), cx: &mut gpui_kit::App) {
     };
     cx.spawn(async move |cx| {
         while let Some(first) = receiver.next().await {
-            apply(first);
-            while let Ok(update) = receiver.try_recv() {
-                apply(update);
+            {
+                let _inbox = crate::perf::time(crate::perf::Section::Inbox);
+                apply(first);
+                while let Ok(update) = receiver.try_recv() {
+                    apply(update);
+                }
             }
+            let _flush = crate::perf::time(crate::perf::Section::Flush);
             cx.update(after);
         }
     })
@@ -146,18 +150,21 @@ struct Painted {
 }
 
 impl Shared {
-    /// Keeps CEF's newest frame. Returns whether GPUI has to be told:
-    /// whether it was waiting for none.
-    fn paint(&self, mut buffer: PaintedBuffer) -> bool {
+    /// Keeps CEF's newest frame. Returns whether GPUI has to be told
+    /// (whether it was waiting for none), and whether the frame took the
+    /// place of one GPUI never took.
+    fn paint(&self, mut buffer: PaintedBuffer) -> (bool, bool) {
         let Ok(mut painted) = self.painted.lock() else {
-            return false;
+            return (false, false);
         };
         painted.frames.push((buffer.share(), Instant::now()));
-        if let Some(older) = painted.newest.take() {
+        let older = painted.newest.take();
+        let superseded = older.is_some();
+        if let Some(older) = older {
             buffer.replace(older);
         }
         painted.newest = Some(buffer);
-        painted.frames.len() == 1
+        (painted.frames.len() == 1, superseded)
     }
 }
 
@@ -293,21 +300,25 @@ impl State {
         else {
             return;
         };
+        let painted_at = frames.last().map_or_else(Instant::now, |&(_, at)| at);
         for (share, at) in frames {
             self.pacer.frame(share, at);
         }
         if let Some(buffer) = newest {
-            self.paint(buffer);
+            crate::perf::taken(painted_at.elapsed());
+            self.paint(buffer, painted_at);
         }
     }
 
-    fn paint(&mut self, buffer: PaintedBuffer) {
+    /// Shows a frame CEF painted at `painted_at`.
+    fn paint(&mut self, buffer: PaintedBuffer, painted_at: Instant) {
         let Some((device, queue)) = gpui_wgpu::external_texture::device() else {
             return;
         };
         let texture = self
             .frame_texture
             .get_or_insert_with(|| FrameTexture::new(device, queue));
+        let import = crate::perf::time(crate::perf::Section::Import);
         // SAFETY: CEF and GPUI share the GPU and Vulkan driver.
         let frame = match unsafe { texture.update(&buffer) } {
             Ok(frame) => frame,
@@ -319,8 +330,10 @@ impl State {
                 return;
             }
         };
+        drop(import);
         let showed_page = self.page.as_ref().is_some_and(PageSurface::shows_page);
         let shown = self.page.as_mut().is_some_and(|page| {
+            let _commit = crate::perf::time(crate::perf::Section::Commit);
             page.present(&subsurface::Frame {
                 key: frame.key,
                 fd: std::os::fd::AsFd::as_fd(&buffer.fd),
@@ -333,6 +346,9 @@ impl State {
                 damage: buffer.update,
             })
         });
+        if shown {
+            crate::perf::committed(painted_at.elapsed());
+        }
         // Kept either way: GPUI draws it if the page gets covered.
         self.frame = Some(PaintedFrame::Gpu(frame.texture, frame.content_size));
         // GPUI draws this frame, or starts or stops drawing under the
@@ -450,6 +466,7 @@ wrap_render_handler! {
             let len = width as usize * height as usize * 4;
             // SAFETY: CEF passes width*height BGRA pixels, valid for this call.
             let bgra = unsafe { std::slice::from_raw_parts(buffer, len) }.to_vec();
+            crate::perf::painted(self.handlers.id, 1., false);
             self.handlers.send(move |state| {
                 state.frame = Some(PaintedFrame::Cpu(bgra, width as u32, height as u32));
                 state.new_frame = true;
@@ -471,7 +488,10 @@ wrap_render_handler! {
             }
             match PaintedBuffer::new(info) {
                 Ok(buffer) => {
-                    if self.handlers.shared.paint(buffer) {
+                    let share = buffer.share();
+                    let (tell, superseded) = self.handlers.shared.paint(buffer);
+                    crate::perf::painted(self.handlers.id, share, superseded);
+                    if tell {
                         self.handlers.send(State::take_painted);
                     }
                 }

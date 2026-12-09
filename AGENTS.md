@@ -39,6 +39,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/audio.rs` | Which tabs are audible, through a script in each frame. |
 | `src/clipboard.rs` | Text between Chromium's X11 clipboard and the desktop's, on a thread with its own X11 connection. |
 | `src/keys.rs` | GPUI key and mouse events to CEF's. |
+| `src/perf.rs` | The performance log (`BRWSR_PERF_LOG`): frames, latencies, GPUI's thread, and each kind of process's CPU, GPU and memory, sampled on a thread of its own. |
 | `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to draw external textures and report when something covers them; `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
 | `packaging/`, `package.sh` | The release: `.desktop` entry, `install.sh`, license notices. |
 | `bench/` | The benchmarks (see below). |
@@ -62,6 +63,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `BRWSR_CPU_FRAMES=1` | Frames through `on_paint`, as CPU pixels, instead of dmabufs. |
 | `BRWSR_NO_SUBSURFACE=1` | GPUI draws every frame instead of the subsurface showing it. |
 | `BRWSR_COPY_FRAMES=1` | Copy each frame into a texture of our own instead of drawing Chromium's buffer. |
+| `BRWSR_PERF_LOG=1` | Write a performance log to `~/.local/state/brwsr/perf/<time>.jsonl`; a value with a `/` names the file. |
 
 ## Measuring
 
@@ -69,6 +71,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 - Run `bench/media.sh` once first, for the test videos and audio. `--warmup` fills the browsers' profiles (caches, ad block lists).
 - `bench/probe.py` runs one browser on a page that idles, scrolls and idles again, and splits CPU, GPU time and memory by process.
 - The suite runs each browser alone on Hyprland workspace 7 and switches the screen there. Power and GPU figures are the whole machine's, so close anything busy (a playing video skews them). Don't close browsers you didn't start.
+- `BRWSR_PERF_LOG=1` logs everyday browsing: a sample a second while anything happens (every 10 s while idle), with frames painted, shown and dropped, input-to-screen and paint-to-screen latencies, GPUI's thread by part, each kind of process's CPU, GPU engines and memory, Hyprland's, and the machine's GPU busy share and power; and events for page loads, stalls of GPUI's thread (50 ms or more) and the first frame. It names sites by host only. Logging takes about 1 ms of CPU a second, on its own thread. `bench/perf.py [log...]` summarizes the newest log, or the ones named, by state (scrolling, other input, loading, playing sound, animating, idle) and by site; its docstring defines each field. A hidden window shows no frames, so frame and latency figures need the window on screen.
 - Frame timing: with `WAYLAND_DEBUG=1`, a browser logs each surface commit and each `wp_presentation_feedback` event with timestamps, which gives commit-to-screen and input-to-screen times for both brwsr and Chrome. Two diagnostics removed for the 0.4.0 release are in commit `b94f8ce`, to bring back for such work: `BRWSR_PRESENT_LOG` (each page frame's commit and presentation time) and `BRWSR_PROFILE` (`src/profile.rs`: where GPUI's thread spends its time).
 
 ## Releasing

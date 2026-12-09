@@ -298,6 +298,7 @@ impl WebView {
             cx.observe_window_visibility(window, |this, visibility, _, _| {
                 this.window_hidden = !visibility.is_visible();
                 this.tell_hidden();
+                this.report();
             }),
         ];
         let this = cx.entity().downgrade();
@@ -441,6 +442,24 @@ impl WebView {
             }
         }
         self.tell_hidden();
+        self.report();
+    }
+
+    /// Tells the performance log what the tab is doing (see `perf.rs`).
+    fn report(&self) {
+        if !crate::perf::enabled() {
+            return;
+        }
+        let state = self.state.borrow();
+        let tab = crate::perf::TabState {
+            background: self.hidden,
+            window_hidden: self.window_hidden,
+            host: state.page_host.clone(),
+            rate: self.rate,
+            loading: state.loading,
+            audible: state.audible.any(),
+        };
+        crate::perf::tab(state.id, tab);
     }
 
     /// Tells Chromium whether the page is seen: its tab is the window's
@@ -521,9 +540,14 @@ impl WebView {
                 self.rate = rate;
                 self.wanted_rate.store(rate, Ordering::Relaxed);
                 state.vsync.rate_set(now, full);
+                crate::perf::rate_changed();
                 Some(now)
             } else if full {
-                state.vsync.realign(now)
+                let at = state.vsync.realign(now);
+                if at.is_some() {
+                    crate::perf::realigned();
+                }
+                at
             } else {
                 None
             }
@@ -537,7 +561,8 @@ impl WebView {
 
     /// The page got input: drawn at the display's rate again before CEF
     /// handles it.
-    fn input(&mut self) {
+    fn input(&mut self, kind: crate::perf::Input) {
+        crate::perf::input(kind);
         self.state.borrow_mut().pacer.input(Instant::now());
         self.pace();
     }
@@ -576,6 +601,7 @@ impl WebView {
         if changed {
             cx.emit(WebViewEvent::Changed);
         }
+        self.report();
         for url in open_requests {
             cx.emit(WebViewEvent::OpenTab(url));
         }
@@ -652,12 +678,13 @@ impl WebView {
     }
 
     /// Takes the newest frame from CEF, if any, and makes it drawable.
-    fn take_frame(&mut self, window: &mut Window) {
+    /// Returns whether there was one.
+    fn take_frame(&mut self, window: &mut Window) -> bool {
         let frame = self.state.borrow_mut().frame.take();
         // Device pixels to GPUI's.
         let scale = window.scale_factor().max(1.);
         let device_size = match frame {
-            None => return,
+            None => return false,
             Some(PaintedFrame::Gpu(texture, content_size)) => {
                 self.gpu_frame = Some((texture, content_size));
                 self.showing_gpu_frame = true;
@@ -665,7 +692,7 @@ impl WebView {
             }
             Some(PaintedFrame::Cpu(bgra, width, height)) => {
                 let Some(buffer) = image::RgbaImage::from_raw(width, height, bgra) else {
-                    return;
+                    return false;
                 };
                 let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
                 if let Some(old) = self.cpu_image.replace(image) {
@@ -680,6 +707,7 @@ impl WebView {
             px(device_size.0 as f32 / scale),
             px(device_size.1 as f32 / scale),
         ));
+        true
     }
 
     fn mouse_event(&self, position: Point<Pixels>, modifiers: u32) -> cef::MouseEvent {
@@ -764,6 +792,7 @@ impl Drop for WebView {
         // CEF's handlers keep the state until the browser has closed; the
         // page must disappear now.
         self.state.borrow_mut().page = None;
+        crate::perf::tab_closed(self.state.borrow().id);
         self.close();
     }
 }
@@ -774,10 +803,11 @@ pub const KEY_CONTEXT: &str = "WebView";
 
 impl Render for WebView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _render = crate::perf::time(crate::perf::Section::Render);
         for image in self.stale_images.drain(..) {
             let _ = window.drop_image(image);
         }
-        self.take_frame(window);
+        let new_frame = self.take_frame(window);
 
         // While the page's subsurface shows it, GPUI draws nothing under
         // it but the slivers Hyprland cuts from its corners (see
@@ -791,6 +821,9 @@ impl Render for WebView {
             .page
             .as_ref()
             .is_some_and(PageSurface::shows_page);
+        if new_frame && !on_subsurface {
+            crate::perf::gpui_frame();
+        }
         if self.showing_gpu_frame {
             let texture = if on_subsurface {
                 clear_texture().map(|texture| (texture, (1, 1)))
@@ -934,7 +967,7 @@ impl Render for WebView {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
-                this.input();
+                this.input(crate::perf::Input::Move);
                 let flags = keys::modifiers(&event.modifiers, event.pressed_button);
                 let mouse = this.mouse_event(event.position, flags);
                 if let Some(host) = this.host() {
@@ -950,7 +983,7 @@ impl Render for WebView {
                 }
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
-                this.input();
+                this.input(crate::perf::Input::Scroll);
                 let delta = event.delta.pixel_delta(px(40.));
                 let mouse = this.mouse_event(event.position, keys::modifiers(&event.modifiers, None));
                 if let Some(host) = this.host() {
@@ -962,7 +995,7 @@ impl Render for WebView {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                this.input();
+                this.input(crate::perf::Input::Key);
                 // Esc leaves the page's fullscreen, as in Chrome; the page
                 // doesn't get it.
                 if this.fullscreen && event.keystroke.key == "escape" {
@@ -981,7 +1014,7 @@ impl Render for WebView {
                 cx.stop_propagation();
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                this.input();
+                this.input(crate::perf::Input::Other);
                 if let Some(host) = this.host() {
                     for key in keys::key_events(&event.keystroke, false, false) {
                         host.send_key_event(Some(&key));
@@ -994,7 +1027,7 @@ impl Render for WebView {
 
 impl WebView {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.input();
+        self.input(crate::perf::Input::Click);
         window.focus(&self.focus, cx);
         let flags = keys::modifiers(&event.modifiers, Some(event.button));
         let mouse = self.mouse_event(event.position, flags);
@@ -1002,7 +1035,7 @@ impl WebView {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.input();
+        self.input(crate::perf::Input::Other);
         let mouse = self.mouse_event(event.position, keys::modifiers(&event.modifiers, None));
         self.send_click(&mouse, event.button, true, event.click_count);
     }
