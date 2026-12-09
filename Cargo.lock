@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "brwsr"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "adblock",
  "ash",
