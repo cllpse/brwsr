@@ -1,28 +1,36 @@
 #!/usr/bin/env python3
 """Summarize brwsr's performance logs (BRWSR_PERF_LOG=1, src/perf.rs).
 
-usage: bench/perf.py [log.jsonl ...] [--host H] [--json]
+usage: bench/perf.py [log.jsonl ...] [--host H] [--toolbar T] [--json]
 
 With no file, reads the newest log in ~/.local/state/brwsr/perf (or under
 $XDG_STATE_HOME). Several files are summarized together. --host keeps only
-the seconds when that site was in front. --json prints the summary as JSON.
+the seconds when that site was in front; --toolbar only those with the
+toolbar placed so (top, over, below, hide, tell, dodge or small). --json
+prints the summary as JSON.
 
 The report splits the time by what the browser was doing, from each
 sample's input and context: scrolling, other input, loading, playing sound,
 animating (frames without input), and idle (none of these). The costs that
-matter differ by state, and an average over all of it hides them.
+matter differ by state, and an average over all of it hides them. A table
+by the toolbar's place compares the ways the toolbar at the bottom keeps
+out of the page's way (src/bottom.rs) over the time that wasn't idle.
 
 A log is JSON lines. Events: `start` (version, CEF, environment, and
 process_age_ms: how long the process had run when the log started),
 `first_draw`, `first_frame`, `load` (tab, host, ms from the tab's loading
 state turning on to off), `stall` (in: queue, inbox, flush or render; ms:
-a stretch of GPUI's thread that long), `end`.
+a stretch of GPUI's thread that long), `toolbar` (place: the toolbar's
+place as the window first drew it so, as in the context), `end`.
 
 A `sample` covers `dt` seconds (1, or 10 while idle). CPU is in % of one
 core everywhere.
   context     tabs, how many load or play sound, the tab in front (host,
               frame rate given to Chromium, loading, audible, window_hidden),
-              and the display's refresh rate
+              the display's refresh rate, the toolbar's place (toolbar: top,
+              or at the bottom over, below, hide, tell, dodge or small, as
+              settings.rs's Bottom) and whether it was out of its usual
+              place there (toolbar_away: hidden, risen or small)
   input       events by kind: scroll, key (presses), click (presses), move,
               other (releases)
   frames      painted: frames Chromium painted, all tabs; superseded: of
@@ -143,12 +151,14 @@ def browser_cpu(sample):
     return sum(p["cpu"] for p in sample["processes"].values())
 
 
-def summarize(lines, host=None):
+def summarize(lines, host=None, toolbar=None):
     starts = [l for l in lines if l["type"] == "start"]
     edges = starts[0]["latency_buckets_ms"] if starts else []
     samples = [l for l in lines if l["type"] == "sample"]
     if host:
         samples = [s for s in samples if ((s["context"].get("front") or {}).get("host")) == host]
+    if toolbar:
+        samples = [s for s in samples if s["context"].get("toolbar") == toolbar]
     events = [l for l in lines if l["type"] not in ("sample",)]
     out = {"logs": len(starts), "versions": sorted({s.get("version") for s in starts}),
            "seconds": sum(s["dt"] for s in samples), "samples": len(samples)}
@@ -184,6 +194,30 @@ def summarize(lines, host=None):
             "draws_per_s": sum(s["main"]["draws"] for s in group) / secs,
         }
     out["states"] = states
+
+    # By the toolbar's place: the time that wasn't idle, where they differ.
+    by_toolbar = collections.defaultdict(list)
+    for s in samples:
+        if s["context"].get("toolbar"):
+            by_toolbar[s["context"]["toolbar"]].append(s)
+    toolbars = {}
+    for place, group in sorted(by_toolbar.items(), key=lambda kv: -sum(s["dt"] for s in kv[1])):
+        busy = [s for s in group if state(s) != "idle"]
+        secs, busy_secs = sum(s["dt"] for s in group), sum(s["dt"] for s in busy)
+        w = lambda f: mean((f(s), s["dt"]) for s in busy)
+        frames = lambda key: sum(s["frames"][key] for s in busy)
+        shown = frames("gpui") + frames("committed")
+        toolbars[place] = {
+            "seconds": secs,
+            "active_seconds": busy_secs,
+            "away_pct": 100 * sum(s["dt"] for s in group if s["context"].get("toolbar_away")) / secs,
+            "browser_cpu": w(browser_cpu),
+            "gpu_busy": w(lambda s: s["system"].get("gpu_busy")),
+            "power_w": w(lambda s: s["system"].get("power_w")),
+            "draws_per_s": sum(s["main"]["draws"] for s in busy) / busy_secs if busy_secs else None,
+            "gpui_pct": 100 * frames("gpui") / shown if shown else None,
+        }
+    out["toolbars"] = toolbars
 
     active = [s for s in samples if state(s) != "idle"]
     total = lambda key: sum(s["frames"][key] for s in samples)
@@ -326,6 +360,15 @@ def report(o):
     table(rows, ["state", "s", "cpu", "gpui thr", "hypr cpu", "gpu", "hypr gpu", "busy", "W",
                  "painted/s", "shown/s", "draws/s"])
 
+    if o.get("toolbars"):
+        print("\nBy toolbar (time not idle: CPU in % of one core, GPU busy %, power W; "
+              "away: hidden, risen or small; gpui: page frames GPUI drew)")
+        rows = [[p, fmt(t["seconds"], 0), fmt(t["active_seconds"], 0), fmt(t["away_pct"], 0),
+                 fmt(t["browser_cpu"]), fmt(t["gpu_busy"], 0), fmt(t["power_w"]), fmt(t["draws_per_s"], 0),
+                 fmt(t["gpui_pct"])]
+                for p, t in o["toolbars"].items()]
+        table(rows, ["toolbar", "s", "active s", "away %", "cpu", "busy", "W", "draws/s", "gpui %"])
+
     f = o["frames"]
     print(f"\nFrames: {f['painted']} painted ({fmt(f['superseded_pct'])}% superseded before GPUI took them, "
           f"{fmt(f['full_pct'])}% whole-page, {fmt(f['changed_share'] and 100 * f['changed_share'])}% of the page "
@@ -397,10 +440,14 @@ def report(o):
 def main():
     args = sys.argv[1:]
     as_json = "--json" in args
-    host = None
+    host = toolbar = None
     if "--host" in args:
         i = args.index("--host")
         host = args[i + 1]
+        del args[i:i + 2]
+    if "--toolbar" in args:
+        i = args.index("--toolbar")
+        toolbar = args[i + 1]
         del args[i:i + 2]
     paths = [a for a in args if not a.startswith("--")]
     if not paths:
@@ -408,7 +455,7 @@ def main():
         if not found:
             sys.exit(f"no logs in {logs_dir()}; run brwsr with BRWSR_PERF_LOG=1")
         paths = found[-1:]
-    summary = summarize(load(paths), host)
+    summary = summarize(load(paths), host, toolbar)
     if as_json:
         print(json.dumps(summary, indent=1))
     else:

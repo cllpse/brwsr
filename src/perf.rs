@@ -347,6 +347,19 @@ pub fn realigned() {
     with(|stats| stats.now.realigns += 1);
 }
 
+/// The toolbar's place as the window draws: `top`, or at the bottom, how it
+/// keeps out of the page's way (`settings::Bottom`'s key); and whether it's
+/// out of its usual place there (hidden, risen or small, see `bottom.rs`).
+/// A new place is logged as an event too.
+pub fn toolbar(place: &'static str, away: bool) {
+    with(|stats| {
+        if stats.toolbar.is_none_or(|(was, _)| was != place) {
+            stats.event("toolbar", json!({ "place": place }));
+        }
+        stats.toolbar = Some((place, away));
+    });
+}
+
 /// The window drew a frame.
 pub fn drawn() {
     with(|stats| {
@@ -495,6 +508,9 @@ struct Stats {
     refresh_ns: u64,
     first_draw: bool,
     first_frame: bool,
+    /// The toolbar's place (`settings::Settings::toolbar_key`), and whether
+    /// it's out of its usual place there, as the window last drew it.
+    toolbar: Option<(&'static str, bool)>,
     /// Event lines not written yet.
     events: Vec<Value>,
 }
@@ -511,6 +527,7 @@ impl Stats {
             refresh_ns: 0,
             first_draw: false,
             first_frame: false,
+            toolbar: None,
             events: Vec::new(),
         }
     }
@@ -631,6 +648,8 @@ impl Stats {
             "loading": count(|state| state.loading),
             "audible": count(|state| state.audible),
             "front": front,
+            "toolbar": self.toolbar.map(|(place, _)| place),
+            "toolbar_away": self.toolbar.map(|(_, away)| away),
             "refresh_hz": (self.refresh_ns > 0).then(|| round(1e9 / self.refresh_ns as f64, 1)),
         })
     }

@@ -22,7 +22,7 @@ use std::{
     rc::{Rc as StdRc, Weak},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -47,8 +47,72 @@ thread_local! {
 static COLOR_SCHEME: AtomicU8 = AtomicU8::new(0);
 
 thread_local! {
-    /// The open browsers, on CEF's thread, to tell when the theme changes.
+    /// The open browsers, on CEF's thread, to tell when the theme or the
+    /// toolbar at the bottom changes.
     static BROWSERS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How much of pages' bottoms the toolbar covers, in CSS pixels, as told
+/// them (see `set_safe_area`); 0 for nothing.
+static SAFE_AREA: AtomicU32 = AtomicU32::new(0);
+
+/// The toolbar's band for the dodge script (see `bottom.rs`): the share of
+/// the width it leaves each side, and its distance from the bottom and
+/// height in device pixels; `None` while the toolbar doesn't dodge.
+static DODGE: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+
+/// Tells pages how much of their bottom the toolbar covers, in CSS pixels,
+/// through the safe-area insets (`env(safe-area-inset-bottom)`, see
+/// `bottom.rs`); 0 tells them nothing is covered.
+pub fn set_safe_area(bottom: u32) {
+    if SAFE_AREA.swap(bottom, Ordering::SeqCst) != bottom {
+        crate::cef_app::post_to_ui_thread(|| {
+            BROWSERS.with_borrow(|browsers| browsers.iter().for_each(emulate_safe_area));
+        });
+    }
+}
+
+/// Tells `browser`'s pages what `SAFE_AREA` says. On CEF's thread.
+fn emulate_safe_area(browser: &Browser) {
+    let message = crate::bottom::safe_area_message(SAFE_AREA.load(Ordering::SeqCst));
+    if let Some(host) = browser.host() {
+        host.send_dev_tools_message(Some(message.as_bytes()));
+    }
+}
+
+/// Has pages' main frames look for what they keep under the toolbar's band
+/// (`side`, `bottom`, `height`, see `bottom::dodge_script`), or, with
+/// `None`, stop looking.
+pub fn set_dodge(band: Option<[f32; 3]>) {
+    let Ok(mut dodge) = DODGE.lock() else { return };
+    if *dodge == band {
+        return;
+    }
+    *dodge = band;
+    drop(dodge);
+    crate::cef_app::post_to_ui_thread(move || {
+        BROWSERS.with_borrow(|browsers| {
+            for browser in browsers {
+                if let Some(frame) = browser.main_frame() {
+                    run_dodge_script(&frame, band);
+                }
+            }
+        });
+    });
+}
+
+/// Starts the dodge script in `frame`, or moves its band; with `None`, ends
+/// it. For pages on the web only, as the sound watcher.
+fn run_dodge_script(frame: &Frame, band: Option<[f32; 3]>) {
+    let url = CefString::from(&frame.url()).to_string();
+    if !(url.starts_with("http:") || url.starts_with("https:") || url.starts_with("file:")) {
+        return;
+    }
+    let script = match band {
+        Some([side, bottom, height]) => crate::bottom::dodge_script(side, bottom, height),
+        None => crate::bottom::stop_script(),
+    };
+    frame.execute_java_script(Some(&script.as_str().into()), Some(&url.as_str().into()), 0);
 }
 
 /// Tells pages whether to prefer dark colors (`prefers-color-scheme`):
@@ -246,6 +310,10 @@ pub struct State {
     pub new_frame: bool,
     /// The page's frames that are playing sound (see `audio.rs`).
     pub audible: crate::audio::Audible,
+    /// How far up from the page's bottom edge what it keeps there under the
+    /// toolbar reaches, in device pixels, as the dodge script last reported
+    /// (see `bottom.rs`).
+    pub lift: f32,
     /// How often the page should be drawn, from what its frames change and
     /// its input (see `frame_rate.rs`).
     pub pacer: crate::frame_rate::Pacer,
@@ -542,12 +610,16 @@ wrap_display_handler! {
             _source: Option<&CefString>,
             _line: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
-            // The ad blocker's and the sound watcher's page scripts talk
-            // through the console.
+            // The ad blocker's, the sound watcher's and the toolbar's dodge
+            // page scripts talk through the console.
             let (Some(browser), Some(message)) = (browser, message) else {
                 return 0;
             };
             let message = message.to_string();
+            if let Some(lift) = crate::bottom::report(&message) {
+                self.handlers.update(move |state| state.lift = lift);
+                return 1;
+            }
             if let Some((frame, audible)) = crate::audio::report(&message) {
                 self.handlers.send(move |state| {
                     let was = state.audible.any();
@@ -655,7 +727,7 @@ wrap_load_handler! {
     impl LoadHandler {
         fn on_load_start(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _transition_type: TransitionType,
         ) {
@@ -664,10 +736,28 @@ wrap_load_handler! {
                 crate::audio::on_load_start(frame);
                 let id = CefString::from(&frame.identifier()).to_string();
                 let main = frame.is_main() != 0;
+                // The safe-area override doesn't outlast a page in another
+                // process (tested on CEF 158, 2026-12-09), so each page gets
+                // it again.
+                if main
+                    && SAFE_AREA.load(Ordering::SeqCst) > 0
+                    && let Some(browser) = browser
+                {
+                    emulate_safe_area(browser);
+                }
+                let dodge = DODGE.lock().ok().and_then(|dodge| *dodge);
+                if main && dodge.is_some() {
+                    run_dodge_script(frame, dodge);
+                }
                 self.handlers.send(move |state| {
                     let was = state.audible.any();
                     state.audible.loading(&id, main);
                     state.changed |= was != state.audible.any();
+                    // A new document keeps nothing under the toolbar yet.
+                    if main && state.lift > 0. {
+                        state.lift = 0.;
+                        state.changed = true;
+                    }
                 });
             }
         }
@@ -722,6 +812,9 @@ wrap_life_span_handler! {
             OPEN_BROWSERS.fetch_add(1, Ordering::SeqCst);
             if let Some(browser) = browser {
                 emulate_color_scheme(browser);
+                if SAFE_AREA.load(Ordering::SeqCst) > 0 {
+                    emulate_safe_area(browser);
+                }
                 BROWSERS.with_borrow_mut(|browsers| browsers.push(browser.clone()));
             }
         }

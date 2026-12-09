@@ -18,6 +18,7 @@
 
 mod adblock;
 mod audio;
+mod bottom;
 mod browser;
 mod cef_app;
 mod client;

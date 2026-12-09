@@ -64,6 +64,9 @@ pub enum WebViewEvent {
     Fullscreen(bool),
     /// The tab was opened for a download, and shows nothing: it closes.
     Close,
+    /// Input in the page, for a toolbar hidden while reading (see
+    /// `bottom.rs`).
+    Reading(crate::bottom::Reading),
 }
 
 /// What a right-click in the page was on.
@@ -356,6 +359,12 @@ impl WebView {
     }
 
     /// Whether the page is playing sound (see `audio.rs`).
+    /// How far up from the page's bottom edge what it keeps there under the
+    /// toolbar reaches, in device pixels (see `bottom.rs`).
+    pub fn lift(&self) -> f32 {
+        self.state.borrow().lift
+    }
+
     pub fn is_audible(&self) -> bool {
         self.state.borrow().audible.any()
     }
@@ -964,8 +973,11 @@ impl Render for WebView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.input(crate::perf::Input::Move);
+                if event.position.y >= window.viewport_size().height - px(crate::bottom::EDGE) {
+                    cx.emit(WebViewEvent::Reading(crate::bottom::Reading::Edge));
+                }
                 let flags = keys::modifiers(&event.modifiers, event.pressed_button);
                 let mouse = this.mouse_event(event.position, flags);
                 if let Some(host) = this.host() {
@@ -980,9 +992,15 @@ impl Render for WebView {
                     }
                 }
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.input(crate::perf::Input::Scroll);
                 let delta = event.delta.pixel_delta(px(40.));
+                // Positive is up the page, as CEF takes it.
+                let by = f32::from(delta.y);
+                if by != 0. {
+                    use crate::bottom::Reading;
+                    cx.emit(WebViewEvent::Reading(if by > 0. { Reading::Up(by) } else { Reading::Down(-by) }));
+                }
                 let mouse = this.mouse_event(event.position, keys::modifiers(&event.modifiers, None));
                 if let Some(host) = this.host() {
                     host.send_mouse_wheel_event(
@@ -1003,6 +1021,14 @@ impl Render for WebView {
                 }
                 if keys::is_paste(&event.keystroke) {
                     crate::clipboard::offer_to_pages(cx);
+                }
+                let modifiers = &event.keystroke.modifiers;
+                if let Some(reading) = crate::bottom::reading_for_key(
+                    &event.keystroke.key,
+                    modifiers.shift,
+                    modifiers.control || modifiers.alt || modifiers.platform,
+                ) {
+                    cx.emit(WebViewEvent::Reading(reading));
                 }
                 if let Some(host) = this.host() {
                     for key in keys::key_events(&event.keystroke, true, event.is_held) {
