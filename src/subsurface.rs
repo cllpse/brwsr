@@ -34,15 +34,25 @@
 //!   orders the compositor's reads against Chromium's writes.
 //! - The compositor reports when it shows each frame (`wp_presentation`),
 //!   which keeps Chromium's frames in step with the display (`vsync.rs`).
+//!
+//! The floating toolbar floats over the page, so it would always be covered
+//! by the page's subsurface, and GPUI would draw every page frame. Instead
+//! it's shown above the page as well, in a subsurface of its own (`Overlay`).
 
 use std::{
     cell::RefCell,
-    os::fd::BorrowedFd,
-    sync::{Arc, Mutex},
+    collections::HashMap,
+    os::fd::{AsFd, BorrowedFd},
+    rc::{Rc, Weak},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::{dmabuf::ImportKey, vsync::Presented};
-use gpui_kit::Window;
+use gpui_kit::{Bounds, Corners, DevicePixels, ImageId, Pixels, RenderImage, Window};
+use gpui_wgpu::{external_texture, wgpu};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -66,6 +76,15 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
+/// Whether pages go to subsurfaces at all: not with frames as CPU pixels
+/// (`BRWSR_CPU_FRAMES`) or copies (`BRWSR_COPY_FRAMES`), nor with
+/// `BRWSR_NO_SUBSURFACE`.
+pub fn wanted() -> bool {
+    ["BRWSR_CPU_FRAMES", "BRWSR_NO_SUBSURFACE", "BRWSR_COPY_FRAMES"]
+        .iter()
+        .all(|name| std::env::var_os(name).is_none())
+}
+
 /// Now on CLOCK_MONOTONIC (the compositor's presentation clock), in ns.
 pub fn monotonic_ns() -> u64 {
     let mut time = libc::timespec {
@@ -81,6 +100,11 @@ pub fn monotonic_ns() -> u64 {
 /// frames, declared opaque so the compositor doesn't blend them.
 pub const DRM_FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 pub const DRM_FORMAT_XBGR8888: u32 = u32::from_le_bytes(*b"XB24");
+
+/// GPUI's BGRA and RGBA frames, with alpha, for the overlay.
+const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
+const DRM_FORMAT_ABGR8888: u32 = u32::from_le_bytes(*b"AB24");
+const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 
 /// As in `dmabuf.rs`: how many of Chromium's buffers to keep, and when an
 /// unused one is dropped.
@@ -246,19 +270,7 @@ impl PageSurface {
     /// for the compositor. Errs if `window` isn't a Wayland window or the
     /// compositor lacks what this needs.
     pub fn new(window: &Window) -> Result<Option<Self>, String> {
-        let RawDisplayHandle::Wayland(display) =
-            window.display_handle().map_err(|e| e.to_string())?.as_raw()
-        else {
-            return Err("not a Wayland window".into());
-        };
-        let RawWindowHandle::Wayland(parent) = HasWindowHandle::window_handle(window)
-            .map_err(|e| e.to_string())?
-            .as_raw()
-        else {
-            return Err("not a Wayland window".into());
-        };
-        let globals = Globals::get(display.display.as_ptr());
-        globals.dispatch();
+        let (globals, parent) = window_surface(window)?;
         let registry = globals.registry.borrow();
         if !registry.ready {
             return Ok(None);
@@ -271,16 +283,15 @@ impl PageSurface {
         ) else {
             return Err("the compositor lacks subsurfaces, dmabufs or viewports".into());
         };
-        // SAFETY: GPUI's window surface, alive while the window is.
-        let parent =
-            unsafe { ObjectId::from_ptr(WlSurface::interface(), parent.surface.as_ptr().cast()) }
-                .and_then(|id| WlSurface::from_id(&globals.conn, id))
-                .map_err(|_| "can't use GPUI's wl_surface".to_string())?;
 
         let qh = &globals.qh;
         let surface = compositor.create_surface(qh, ());
         let subsurface = subcompositor.get_subsurface(&surface, &parent, qh, ());
         subsurface.set_desync();
+        // New subsurfaces go on top: under the window's overlay instead.
+        if let Some(overlay) = overlay_on(&parent) {
+            subsurface.place_below(&overlay);
+        }
         let viewport = viewporter.get_viewport(&surface, qh, ());
         // Input goes to GPUI's surface underneath.
         let empty = compositor.create_region(qh, ());
@@ -534,6 +545,401 @@ impl PageSurface {
     }
 }
 
+/// Our globals, on the window's connection, and its surface.
+fn window_surface(window: &Window) -> Result<(&'static Globals, WlSurface), String> {
+    let RawDisplayHandle::Wayland(display) =
+        window.display_handle().map_err(|e| e.to_string())?.as_raw()
+    else {
+        return Err("not a Wayland window".into());
+    };
+    let RawWindowHandle::Wayland(parent) = HasWindowHandle::window_handle(window)
+        .map_err(|e| e.to_string())?
+        .as_raw()
+    else {
+        return Err("not a Wayland window".into());
+    };
+    let globals = Globals::get(display.display.as_ptr());
+    globals.dispatch();
+    // SAFETY: GPUI's window surface, alive while the window is.
+    let parent =
+        unsafe { ObjectId::from_ptr(WlSurface::interface(), parent.surface.as_ptr().cast()) }
+            .and_then(|id| WlSurface::from_id(&globals.conn, id))
+            .map_err(|_| "can't use GPUI's wl_surface".to_string())?;
+    Ok((globals, parent))
+}
+
+thread_local! {
+    /// Each window's overlay, by the id of its marker image.
+    static OVERLAYS: RefCell<HashMap<ImageId, Weak<RefCell<Lifted>>>> = RefCell::default();
+}
+
+/// The surface of the overlay on `parent`'s window, if it has one.
+fn overlay_on(parent: &WlSurface) -> Option<WlSurface> {
+    OVERLAYS.with_borrow(|overlays| {
+        overlays.values().filter_map(Weak::upgrade).find_map(|lifted| {
+            let lifted = lifted.try_borrow().ok()?;
+            let layer = lifted.layer.as_ref()?;
+            (layer.parent == parent.id()).then(|| layer.surface.clone())
+        })
+    })
+}
+
+/// Buffers an overlay cycles through: one shown, one the compositor may
+/// still be reading, one being copied into, and one spare.
+const MAX_OVERLAY_BUFFERS: usize = 4;
+
+/// What GPUI draws in one part of its window (the floating toolbar and its
+/// shadow), shown in a subsurface above the page.
+///
+/// - Where the window paints the overlay (`paint`), GPUI's renderer copies
+///   each frame it draws into a buffer of ours (`external_texture::
+///   set_capture`), and what's drawn there no longer counts as covering the
+///   page. So the page stays in its subsurface, and GPUI doesn't redraw for
+///   page frames. In a hand-back, GPUI draws the page under the part too,
+///   and the copy has it.
+/// - The copy is submitted with the frame, and the buffer is attached
+///   before GPUI's surface commits the frame. The subsurface is
+///   synchronized, so it changes with that commit.
+/// - Its subsurface sits above the pages' (`PageSurface::new` puts new ones
+///   below it) and takes no input. It's transparent where GPUI draws
+///   nothing, so the page shows around the toolbar and through its shadow.
+///   Hyprland blurs only behind a window's bottom surface, so not behind it.
+/// - A buffer is copied into again once the compositor has released it.
+#[derive(Clone)]
+pub struct Overlay(Rc<RefCell<Lifted>>);
+
+struct Lifted {
+    /// What the window paints where the part is; never drawn.
+    marker: Arc<RenderImage>,
+    layer: Option<OverlayLayer>,
+    /// Setup failed: GPUI draws the page under the part instead.
+    failed: bool,
+    scale: f32,
+}
+
+struct OverlayLayer {
+    globals: &'static Globals,
+    parent: ObjectId,
+    surface: WlSurface,
+    subsurface: WlSubsurface,
+    viewport: WpViewport,
+    format: wgpu::TextureFormat,
+    drm_format: u32,
+    buffers: Vec<OverlayBuffer>,
+    /// The buffer the next frame copies into, and the one shown.
+    target: Option<usize>,
+    shown: Option<usize>,
+    placed: Option<Placement>,
+    copies: u64,
+}
+
+/// An overlay's position, source size (pixels) and destination size, as
+/// last set.
+type Placement = ((i32, i32), (i32, i32), (i32, i32));
+
+struct OverlayBuffer {
+    texture: wgpu::Texture,
+    buffer: WlBuffer,
+    size: (u32, u32),
+    /// The compositor isn't reading it.
+    free: Arc<AtomicBool>,
+    /// The copy it last showed.
+    copy: u64,
+}
+
+impl Overlay {
+    pub fn new() -> Self {
+        let marker = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )]));
+        external_texture::on_capture(on_capture);
+        let id = marker.id;
+        let lifted = Rc::new(RefCell::new(Lifted {
+            marker,
+            layer: None,
+            failed: false,
+            scale: 1.,
+        }));
+        OVERLAYS.with_borrow_mut(|overlays| overlays.insert(id, Rc::downgrade(&lifted)));
+        Self(lifted)
+    }
+
+    /// Shows what GPUI draws within `bounds` above the page, from this frame
+    /// on. Call while painting, in every frame the part should show.
+    pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let mut lifted = self.0.borrow_mut();
+        let lifted = &mut *lifted;
+        if lifted.failed {
+            return;
+        }
+        // Known once GPUI has drawn a frame.
+        let Some(format) = external_texture::capture_format() else {
+            return;
+        };
+        let scale = window.scale_factor();
+        lifted.scale = scale;
+        if lifted.layer.is_none() {
+            match OverlayLayer::new(window, format) {
+                Ok(layer) => lifted.layer = layer,
+                Err(error) => lifted.fail(&error),
+            }
+        }
+        let Some(layer) = &mut lifted.layer else {
+            return;
+        };
+        // In whole pixels, one more for a part that starts between two.
+        let size = (
+            (f32::from(bounds.size.width) * scale).ceil() as u32 + 1,
+            (f32::from(bounds.size.height) * scale).ceil() as u32 + 1,
+        );
+        if let Err(error) = layer.prepare(lifted.marker.id, size) {
+            lifted.fail(&error);
+            return;
+        }
+        let marker = lifted.marker.clone();
+        let _ = window.paint_image(bounds, bounds, Corners::default(), marker, 0, false);
+    }
+
+    /// The part isn't shown: nor is the subsurface, from GPUI's next frame.
+    pub fn hide(&self) {
+        if let Some(layer) = &mut self.0.borrow_mut().layer {
+            layer.unmap();
+        }
+    }
+}
+
+impl Lifted {
+    fn fail(&mut self, error: &str) {
+        eprintln!("brwsr: GPUI draws the page under the floating toolbar: {error}");
+        self.failed = true;
+        external_texture::remove_capture(self.marker.id);
+        if let Some(mut layer) = self.layer.take() {
+            layer.unmap();
+        }
+    }
+}
+
+impl Drop for Lifted {
+    fn drop(&mut self) {
+        external_texture::remove_capture(self.marker.id);
+        let _ = OVERLAYS.try_with(|overlays| overlays.borrow_mut().remove(&self.marker.id));
+    }
+}
+
+/// GPUI's renderer copied a frame's part for the overlay `id`.
+fn on_capture(id: ImageId, bounds: Bounds<DevicePixels>) {
+    let lifted = OVERLAYS.with_borrow(|overlays| overlays.get(&id).and_then(Weak::upgrade));
+    if let Some(lifted) = lifted
+        && let Ok(mut lifted) = lifted.try_borrow_mut()
+    {
+        let scale = lifted.scale;
+        if let Some(layer) = &mut lifted.layer
+            && let Err(error) = layer.show(id, bounds, scale)
+        {
+            lifted.fail(&error);
+        }
+    }
+}
+
+impl OverlayLayer {
+    /// A subsurface for the overlay, or `Ok(None)` while setup is still
+    /// waiting for the compositor.
+    fn new(window: &Window, format: wgpu::TextureFormat) -> Result<Option<Self>, String> {
+        let drm_format = match format {
+            wgpu::TextureFormat::Bgra8Unorm => DRM_FORMAT_ARGB8888,
+            wgpu::TextureFormat::Rgba8Unorm => DRM_FORMAT_ABGR8888,
+            other => return Err(format!("GPUI draws in {other:?}")),
+        };
+        let (globals, parent) = window_surface(window)?;
+        let registry = globals.registry.borrow();
+        if !registry.ready {
+            return Ok(None);
+        }
+        let (Some(compositor), Some(subcompositor), Some(_), Some(viewporter)) = (
+            &registry.compositor,
+            &registry.subcompositor,
+            &registry.dmabuf,
+            &registry.viewporter,
+        ) else {
+            return Err("the compositor lacks subsurfaces, dmabufs or viewports".into());
+        };
+        if !registry.modifiers.contains(&(drm_format, DRM_FORMAT_MOD_LINEAR)) {
+            return Err("the compositor doesn't read linear buffers".into());
+        }
+        let qh = &globals.qh;
+        let surface = compositor.create_surface(qh, ());
+        // Synchronized (the default), and on top of the pages.
+        let subsurface = subcompositor.get_subsurface(&surface, &parent, qh, ());
+        let viewport = viewporter.get_viewport(&surface, qh, ());
+        let empty = compositor.create_region(qh, ());
+        surface.set_input_region(Some(&empty));
+        empty.destroy();
+        surface.commit();
+        drop(registry);
+        globals.flush();
+        Ok(Some(Self {
+            globals,
+            parent: parent.id(),
+            surface,
+            subsurface,
+            viewport,
+            format,
+            drm_format,
+            buffers: Vec::new(),
+            target: None,
+            shown: None,
+            placed: None,
+            copies: 0,
+        }))
+    }
+
+    /// Makes sure the next frame has a buffer to copy a part of `size`
+    /// pixels into.
+    fn prepare(&mut self, id: ImageId, size: (u32, u32)) -> Result<(), String> {
+        self.globals.dispatch();
+        if self
+            .buffers
+            .first()
+            .is_some_and(|buffer| buffer.size.0 < size.0 || buffer.size.1 < size.1)
+        {
+            // Too small (the window grew): new ones. The compositor keeps
+            // its own hold on the one it shows.
+            for buffer in self.buffers.drain(..) {
+                buffer.buffer.destroy();
+            }
+            self.target = None;
+            self.shown = None;
+        }
+        if self.target.is_none() {
+            let target = self.free_buffer(size)?;
+            self.target = Some(target);
+            external_texture::set_capture(id, self.buffers[target].texture.clone());
+        }
+        Ok(())
+    }
+
+    /// A buffer the compositor isn't reading, made if need be, for a part
+    /// of `size` pixels. New buffers have room to grow, so a window resized
+    /// a little keeps its buffers.
+    fn free_buffer(&mut self, size: (u32, u32)) -> Result<usize, String> {
+        let shown = self.shown;
+        if let Some(free) = (0..self.buffers.len())
+            .find(|&i| Some(i) != shown && self.buffers[i].free.load(Ordering::Relaxed))
+        {
+            return Ok(free);
+        }
+        if self.buffers.len() < MAX_OVERLAY_BUFFERS {
+            let size = self.buffers.first().map(|buffer| buffer.size).unwrap_or((
+                size.0.next_multiple_of(256),
+                size.1.next_multiple_of(32),
+            ));
+            let buffer = self.create_buffer(size)?;
+            self.buffers.push(buffer);
+            return Ok(self.buffers.len() - 1);
+        }
+        // All held: the one shown longest ago, which the compositor is
+        // least likely to read still.
+        Ok((0..self.buffers.len())
+            .filter(|&i| Some(i) != shown)
+            .min_by_key(|&i| self.buffers[i].copy)
+            .unwrap_or(0))
+    }
+
+    fn create_buffer(&self, size: (u32, u32)) -> Result<OverlayBuffer, String> {
+        let (device, _) = external_texture::device().ok_or("GPUI has no device yet")?;
+        let exported = crate::dmabuf::exported_texture(&device, size, self.format)?;
+        let registry = self.globals.registry.borrow();
+        let dmabuf = registry.dmabuf.as_ref().ok_or("no dmabuf global")?;
+        let params = dmabuf.create_params(&self.globals.qh, ());
+        params.add(
+            exported.fd.as_fd(),
+            0,
+            exported.offset,
+            exported.stride,
+            (exported.modifier >> 32) as u32,
+            exported.modifier as u32,
+        );
+        let free = Arc::new(AtomicBool::new(true));
+        let buffer = params.create_immed(
+            size.0 as i32,
+            size.1 as i32,
+            self.drm_format,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+            &self.globals.qh,
+            free.clone(),
+        );
+        params.destroy();
+        Ok(OverlayBuffer {
+            texture: exported.texture,
+            buffer,
+            size,
+            free,
+            copy: 0,
+        })
+    }
+
+    /// Shows the copy GPUI's renderer just made of the part at `bounds` (in
+    /// the window, pixels), with the frame being presented; then gives the
+    /// next frame another buffer.
+    fn show(&mut self, id: ImageId, bounds: Bounds<DevicePixels>, scale: f32) -> Result<(), String> {
+        self.globals.dispatch();
+        let Some(target) = self.target else {
+            return Ok(());
+        };
+        let scale = scale.max(0.1);
+        let logical = |pixels: i32| (pixels as f32 / scale).round() as i32;
+        let position = (logical(bounds.origin.x.0), logical(bounds.origin.y.0));
+        let source = (bounds.size.width.0, bounds.size.height.0);
+        let destination = (logical(source.0).max(1), logical(source.1).max(1));
+        if self.placed != Some((position, source, destination)) {
+            if self.placed.map(|(position, ..)| position) != Some(position) {
+                self.subsurface.set_position(position.0, position.1);
+            }
+            self.viewport
+                .set_source(0., 0., f64::from(source.0), f64::from(source.1));
+            self.viewport.set_destination(destination.0, destination.1);
+            self.placed = Some((position, source, destination));
+        }
+        self.copies += 1;
+        let buffer = &mut self.buffers[target];
+        buffer.free.store(false, Ordering::Relaxed);
+        buffer.copy = self.copies;
+        self.surface.attach(Some(&buffer.buffer), 0, 0);
+        self.surface.damage_buffer(0, 0, source.0, source.1);
+        self.surface.commit();
+        self.shown = Some(target);
+        let size = (source.0 as u32, source.1 as u32);
+        let next = self.free_buffer(size);
+        self.target = next.as_ref().ok().copied();
+        if let Some(next) = self.target {
+            external_texture::set_capture(id, self.buffers[next].texture.clone());
+        }
+        self.globals.flush();
+        next.map(|_| ())
+    }
+
+    /// Takes the subsurface off the window with GPUI's next commit.
+    fn unmap(&mut self) {
+        if self.shown.take().is_some() {
+            self.surface.attach(None, 0, 0);
+            self.surface.commit();
+            self.globals.flush();
+        }
+    }
+}
+
+impl Drop for OverlayLayer {
+    fn drop(&mut self) {
+        for buffer in self.buffers.drain(..) {
+            buffer.buffer.destroy();
+        }
+        self.viewport.destroy();
+        self.subsurface.destroy();
+        self.surface.destroy();
+        self.globals.flush();
+    }
+}
+
 impl Drop for PageSurface {
     fn drop(&mut self) {
         for buffer in self.buffers.drain(..) {
@@ -716,3 +1122,19 @@ delegate_noop!(Registry: WpViewporter);
 delegate_noop!(Registry: WpViewport);
 delegate_noop!(Registry: ignore WlSurface);
 delegate_noop!(Registry: ignore WlBuffer);
+
+/// An overlay's buffer, which the compositor releases once done reading it.
+impl Dispatch<WlBuffer, Arc<AtomicBool>> for Registry {
+    fn event(
+        _: &mut Self,
+        _: &WlBuffer,
+        event: wayland_client::protocol::wl_buffer::Event,
+        free: &Arc<AtomicBool>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_buffer::Event::Release = event {
+            free.store(true, Ordering::Relaxed);
+        }
+    }
+}

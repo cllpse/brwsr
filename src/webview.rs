@@ -266,9 +266,7 @@ impl WebView {
             .clamp(30, 240);
         state.borrow_mut().pacer = crate::frame_rate::Pacer::new(frame_rate, Instant::now());
         let shared_texture = std::env::var_os("BRWSR_CPU_FRAMES").is_none();
-        state.borrow_mut().page_wanted = shared_texture
-            && std::env::var_os("BRWSR_NO_SUBSURFACE").is_none()
-            && std::env::var_os("BRWSR_COPY_FRAMES").is_none();
+        state.borrow_mut().page_wanted = crate::subsurface::wanted();
         // The subsurface now, rather than once the view is first drawn: it's
         // ready for the first frame of a tab switched to.
         if state.borrow().page_wanted

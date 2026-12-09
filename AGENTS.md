@@ -21,8 +21,8 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/client.rs` | One browser's CEF handlers, the `State` GPUI keeps from what they report, the inbox (`start_inbox`), `create_browser`, the pages' light or dark preference (`set_color_scheme`). |
 | `src/webview.rs` | A browser as a GPUI view: input, size, frames, frame rate, hidden tabs, page fullscreen, corner reads. |
 | `src/browser.rs` | The window: toolbar layout, tabs, the Smart Search field, actions and key bindings. |
-| `src/subsurface.rs` | Shows frames in a Wayland subsurface; collects `wp_presentation` feedback. |
-| `src/dmabuf.rs` | Imports CEF's dmabufs into GPUI's Vulkan device, without copies. |
+| `src/subsurface.rs` | Shows frames in a Wayland subsurface, and the floating toolbar in one above it (`Overlay`); collects `wp_presentation` feedback. |
+| `src/dmabuf.rs` | Imports CEF's dmabufs into GPUI's Vulkan device, without copies; exports the overlay's buffers. |
 | `src/frame_rate.rs` | The windowless frame rate: the display's, or 30 fps while frames change little. |
 | `src/vsync.rs` | Re-phases Chromium's frame timer against the display's vblanks. |
 | `src/corners.rs` | The page's pixels under Hyprland's corner rounding, and their read-back. |
@@ -40,7 +40,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/clipboard.rs` | Text between Chromium's X11 clipboard and the desktop's, on a thread with its own X11 connection. |
 | `src/keys.rs` | GPUI key and mouse events to CEF's. |
 | `src/perf.rs` | The performance log (`BRWSR_PERF_LOG`): frames, latencies, GPUI's thread, and each kind of process's CPU, GPU and memory, sampled on a thread of its own. |
-| `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to draw external textures and report when something covers them; `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
+| `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to draw external textures, report when something covers them, and copy part of each frame out (for the overlay); `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
 | `packaging/`, `package.sh` | The release: `.desktop` entry, `install.sh`, license notices. |
 | `bench/` | The benchmarks (see below). |
 

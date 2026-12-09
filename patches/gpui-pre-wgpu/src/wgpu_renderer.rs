@@ -468,8 +468,11 @@ impl WgpuRenderer {
             );
         }
 
+        // Spike patch: frames can be copied from, where the surface allows
+        // it (see `external_texture::set_capture`).
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC),
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -1106,7 +1109,12 @@ impl WgpuRenderer {
         let RendererState::Ready { surface, core } = &mut self.state else {
             return false;
         };
-        crate::external_texture::update_occlusion(scene);
+        let capture_format = self
+            .surface_config
+            .usage
+            .contains(wgpu::TextureUsages::COPY_SRC)
+            .then_some(self.surface_config.format);
+        crate::external_texture::update_occlusion(scene, capture_format);
 
         if let Some(error) = self.last_surface_error.take().or_else(|| {
             self.device_errors
@@ -1164,6 +1172,14 @@ impl WgpuRenderer {
         if let Err(error) = core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT) {
             log::error!("{error:#}");
             return false;
+        }
+        if capture_format.is_some() {
+            crate::external_texture::capture(
+                scene,
+                &core.resources.device,
+                &core.resources.queue,
+                &frame.texture,
+            );
         }
 
         core.resources.queue.present(frame);

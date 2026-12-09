@@ -21,6 +21,7 @@ use crate::{
     theme::Look,
     toolbar::{self, Icon, icon, icon_button, pill},
     menu::ContextMenu,
+    subsurface::Overlay,
     suggest::{self, Kind, Suggestions, search_url, to_url},
     tab_widths::{self, Target},
     webview::{EditCommand, RightClick, WebView, WebViewEvent},
@@ -89,6 +90,12 @@ const PILL_GAP: f32 = 20.;
 /// each side.
 const FLOATING_BOTTOM: f32 = 48.;
 const FLOATING_SIDE: f32 = 0.15;
+
+/// How far past the floating toolbar its part of the window, shown above the
+/// page (see `subsurface::Overlay`), reaches: past its shadow, which reaches
+/// 32 px below it (8 px down, 6 px spread and three times its 6 px blur, in
+/// `toolbar::elevation_5`) and less elsewhere.
+const SHADOW_REACH: f32 = 40.;
 
 /// The floating toolbar's padding around its pills, the same on all sides:
 /// 2 px less than the full-width toolbar's.
@@ -229,6 +236,9 @@ impl Tab {
 
 pub struct BrowserWindow {
     browser: Entity<Browser>,
+    /// Shows the floating toolbar above the page, where pages are shown in
+    /// subsurfaces.
+    overlay: Option<Overlay>,
     _observe: Subscription,
 }
 
@@ -239,6 +249,7 @@ impl BrowserWindow {
         let observe = cx.observe(&browser, |_, _, cx| cx.notify());
         Self {
             browser,
+            overlay: crate::subsurface::wanted().then(Overlay::new),
             _observe: observe,
         }
     }
@@ -308,9 +319,10 @@ impl Render for BrowserWindow {
             )
         });
         // Above the page, or floating over its bottom. The page's subsurface
-        // would hide a floating toolbar, so GPUI's renderer reports the page
-        // covered and GPUI draws it instead (see subsurface.rs).
-        let (above, floating) = if at_bottom {
+        // would hide a floating toolbar, so the toolbar is shown above it too
+        // (see subsurface::Overlay); without that, GPUI's renderer reports
+        // the page covered and GPUI draws it instead.
+        let (above, floating, lifted) = if at_bottom {
             let window_width = window.viewport_size().width / px(1.);
             let side = px((window_width - toolbar_width(window_width, true)) / 2.);
             let floating = toolbar.map(|toolbar| {
@@ -322,10 +334,31 @@ impl Render for BrowserWindow {
                     .h(px(toolbar_height(true)))
                     .child(toolbar)
             });
-            (None, floating)
+            let overlay = self.overlay.clone().filter(|_| floating.is_some());
+            let lifted = overlay.map(|overlay| {
+                div()
+                    .absolute()
+                    .bottom(px(FLOATING_BOTTOM - SHADOW_REACH))
+                    .left(side - px(SHADOW_REACH))
+                    .right(side - px(SHADOW_REACH))
+                    .h(px(toolbar_height(true) + 2. * SHADOW_REACH))
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| overlay.paint(bounds, window),
+                        )
+                        .size_full(),
+                    )
+            });
+            (None, floating, lifted)
         } else {
-            (toolbar, None)
+            (toolbar, None, None)
         };
+        if lifted.is_none()
+            && let Some(overlay) = &self.overlay
+        {
+            overlay.hide();
+        }
         let (back, forth) = (
             MouseButton::Navigate(NavigationDirection::Back),
             MouseButton::Navigate(NavigationDirection::Forward),
@@ -383,10 +416,16 @@ impl Render for BrowserWindow {
                 div()
                     .flex_1()
                     .min_h_0()
-                    // Shows while a tab has no page yet.
-                    .bg(bar)
-                    .when_some(page, |this, page| this.child(page)),
+                    // While a tab has no page yet. Not under a page, whose
+                    // subsurface GPUI doesn't draw under (see WebView::render),
+                    // nor under the floating toolbar beside it, which is
+                    // copied above the page with what's under it.
+                    .map(|this| match page {
+                        Some(page) => this.child(page),
+                        None => this.bg(bar),
+                    }),
             )
+            .children(lifted)
             .children(floating)
             .children(suggestions)
             .when_some(context_menu, |this, (position, menu)| {
