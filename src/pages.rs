@@ -388,13 +388,15 @@ fn toggles(settings: &Settings) -> String {
     );
     for toggle in Toggle::ALL {
         let (name, does) = match toggle {
-            // Floating over the page, the toolbar would be under the page's
-            // subsurface, so GPUI draws the page instead. Measured scrolling
-            // at 4K, 165 Hz on a Radeon 780M (2026-12-05), the subsurface
-            // against GPUI: CPU 23% against 37% (+61%), GPU 70% against 77%
-            // (+10%); about 35% on average. Idle costs the same.
+            // No cost to name since 0.11.0: floating over the page, the
+            // toolbar is shown above it in a subsurface of its own
+            // (subsurface::Overlay), so the page keeps its subsurface. Before,
+            // GPUI drew the page under the toolbar, which cost about 35%
+            // (scrolling at 4K, 165 Hz on a Radeon 780M, 2026-12-05). In
+            // everyday use with YouTube playing (2026-12-09), the machine's
+            // GPU went from 24% to 11% busy and power from 13.8 to 10.0 W.
             Toggle::ToolbarAtBottom => (
-                "At the bottom (35% average performance cost)",
+                "At the bottom",
                 "Floats the toolbar over the bottom of the page instead of above it.",
             ),
         };
