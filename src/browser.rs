@@ -90,6 +90,23 @@ const PILL_GAP: f32 = 20.;
 const FLOATING_BOTTOM: f32 = 48.;
 const FLOATING_SIDE: f32 = 0.15;
 
+/// The floating toolbar's padding around its pills, the same on all sides:
+/// 2 px less than the full-width toolbar's.
+const FLOATING_PADDING: f32 = TOOLBAR_PADDING - 2.;
+
+/// The toolbar's height, and its padding around the pills.
+fn toolbar_height(at_bottom: bool) -> f32 {
+    if at_bottom {
+        toolbar::PILL_HEIGHT + 2. * FLOATING_PADDING
+    } else {
+        toolbar::HEIGHT
+    }
+}
+
+fn toolbar_padding(at_bottom: bool) -> f32 {
+    if at_bottom { FLOATING_PADDING } else { TOOLBAR_PADDING }
+}
+
 /// The toolbar's width in a window `window_width` wide. The floating
 /// toolbar's sides are rounded to whole pixels: on a display at scale 1, an
 /// edge between pixels is drawn blurred.
@@ -284,7 +301,7 @@ impl Render for BrowserWindow {
             browser.clone().cached(
                 StyleRefinement::default()
                     .w_full()
-                    .h(px(toolbar::HEIGHT))
+                    .h(px(toolbar_height(at_bottom)))
                     .flex_none(),
             )
         });
@@ -300,7 +317,7 @@ impl Render for BrowserWindow {
                     .bottom(px(FLOATING_BOTTOM))
                     .left(side)
                     .right(side)
-                    .h(px(toolbar::HEIGHT))
+                    .h(px(toolbar_height(true)))
                     .child(toolbar)
             });
             (None, floating)
@@ -2451,7 +2468,7 @@ impl Render for Browser {
         // Inactive tabs share what the active tab leaves of the middle pill.
         let widest = toolbar_width(window.viewport_size().width / px(1.), at_bottom);
         let middle = widest
-            - 2. * TOOLBAR_PADDING
+            - 2. * toolbar_padding(at_bottom)
             - toolbar::pill_width(left)
             - toolbar::pill_width(right)
             - if left > 0 { 2. * PILL_GAP } else { PILL_GAP }
@@ -2548,7 +2565,7 @@ impl Render for Browser {
         let row = div()
             .flex()
             .items_center()
-            .px(px(TOOLBAR_PADDING))
+            .px(px(toolbar_padding(at_bottom)))
             .gap(px(PILL_GAP))
             .bg(look.bar)
             .font_family(look.font_family.clone())
@@ -2688,7 +2705,7 @@ impl Render for Browser {
                         .flex_none()
                         .w(px(width))
                         .h_full()
-                        .rounded(px(toolbar::HEIGHT / 2.))
+                        .rounded(px(toolbar_height(true) / 2.))
                         .shadow(toolbar::elevation_5())
                         .occlude(),
                 )
