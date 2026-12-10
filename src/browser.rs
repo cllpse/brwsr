@@ -367,7 +367,14 @@ impl Render for BrowserWindow {
                 Bottom::Hide => (FLOATING_BOTTOM, motion::OPEN),
                 Bottom::Dodge => {
                     let lift = page.as_ref().map_or(0., |page| page.read(cx).lift()) / scale;
-                    let to = if lift > 0. { FLOATING_BOTTOM.max(lift + TOOLBAR_PADDING) } else { FLOATING_BOTTOM };
+                    // Clear of it by half its usual distance from the
+                    // window's edge on top of its padding: by the padding
+                    // alone it sat tight on a banner's buttons.
+                    let to = if lift > 0. {
+                        FLOATING_BOTTOM.max(lift + TOOLBAR_PADDING + FLOATING_BOTTOM / 2.)
+                    } else {
+                        FLOATING_BOTTOM
+                    };
                     (to, motion::RESIZE)
                 }
                 _ => (FLOATING_BOTTOM, motion::RESIZE),
