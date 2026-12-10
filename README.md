@@ -134,3 +134,22 @@ See [AGENTS.md](AGENTS.md): building, the code map, threads, switches, measuring
 ## License
 
 MIT; see `LICENSE`. Releases include the notices of what they're built from: `CREDITS.html` for Chromium, and `THIRD-PARTY-NOTICES.txt` for CEF, the Rust crates and the toolbar's Material Symbols icons. The ad block lists are downloaded, not shipped, and have their own licenses (GPLv3 for uBlock Origin's, GPLv3 or CC BY-SA for EasyList's).
+
+## To revisit: FedCM off and real popups (performance not measured)
+
+Added 2026-12-10. brwsr crashed (SIGSEGV on CEF's UI thread) about a second after opening claude.ai's login page while signed in to Google: Google's script signs a returning account in through FedCM, and Chromium's FedCM dialog code (`IdentityDialogController::TrySetAccountView`) reads the Chrome browser window of the tab, which an off-screen browser doesn't have. Two changes followed:
+
+- FedCM is off (`--disable-features=FedCm`, `src/cef_app.rs`). Google's script then signs in through its own iframe and pop-up window.
+- Windows pages open (`window.open`, `target=_blank`) are CEF popups, shown as tabs (`on_before_popup` in `src/client.rs`). Before, they were cancelled and reopened as unrelated tabs, so `window.open` returned `null` and the window had no `window.opener`, which sign-in windows post their result back through. A page that closes itself (`window.close()`) now closes its tab too.
+
+Both were checked to work (the crash is gone, Google sign-in on claude.ai completes, a cross-origin popup's message reaches its opener and its tab closes after), but neither was benchmarked. The best guess, from the code and the figures above:
+
+- **Everyday browsing: no change.** Startup, scrolling, video, WebGL, audio and the 40-tab and 20-site scenarios run no new code, apart from a few field reads in `WebView::flush` for each batch of CEF's changes: well under 0.1% of a core, even with 40 tabs. The switch is read once, at startup. Confidence: high.
+- **Popups: a little less memory, one thread shared.** A popup on the same site as the page that opened it now runs in that page's renderer process, as in Chrome, since the two can script each other: one renderer fewer while it's open, 20 to 75 MB going by the per-process memory above. But a busy same-site popup now shares its opener's main thread. Cross-site popups, like Google's sign-in, keep a process of their own. A popup's tab no longer waits on CEF's thread for its browser to be created, so if anything it opens sooner. Confidence: medium.
+- **Pages showing Google One Tap while signed in to Google: a little more.** Without FedCM, Google's script shows its prompt in an iframe from accounts.google.com, in a renderer process of its own: perhaps 20 to 40 MB and a fraction of a second of loading, while it shows. There's nothing in brwsr to compare it with, as FedCM crashed there. Confidence: low.
+
+To check:
+
+1. This build against 0.13.0 with the suite: copy the 0.13.0 release's `app/` into `target/bundle-release` (the suite's `brwsr-dev`), install this build (its `brwsr`), and run `bench/suite.py --only brwsr,brwsr-dev --rounds 3`. Expected: every figure within run-to-run noise. The suite's profiles aren't signed in to Google and none of its scenarios open popups, so this checks only that nothing else changed.
+2. One Tap: with brwsr and Chrome both signed in to Google, compare memory and processes on a site that shows One Tap. Chrome uses FedCM there, so the difference is roughly the iframe's cost.
+3. Popups: a page opening a window on its own site should add a tab but no renderer process.
