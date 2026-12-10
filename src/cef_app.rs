@@ -172,6 +172,15 @@ wrap_app! {
             // thread it finds they don't: "overlay" makes them overlay
             // regardless.
             add_to_list("enable-features", "OverlayScrollbar:mode/overlay");
+            // No FedCM (navigator.credentials.get({identity})), the API
+            // "Sign in with Google" uses where it finds it. Its dialogs are
+            // Chrome views on a Chrome browser window, which an off-screen
+            // browser lacks: in Chromium 158, IdentityDialogController::
+            // TrySetAccountView reads a null BrowserWindowInterface, and the
+            // browser crashed each time claude.ai's login page started
+            // signing a returning Google account in. Without the API, Google's
+            // script uses its sign-in iframe and pop-up window instead.
+            add_to_list("disable-features", "FedCm");
             // Installed extensions (see extensions.rs).
             for extension in EXTENSIONS.get().into_iter().flatten() {
                 add_to_list("load-extension", &extension.to_string_lossy());
