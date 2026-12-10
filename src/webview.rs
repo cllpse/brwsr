@@ -56,13 +56,17 @@ pub enum WebViewEvent {
     Changed,
     /// The page asked to open this URL in a new window.
     OpenTab(String),
+    /// The page opened a window, which has a browser of its own (see
+    /// `client::State::popups`): its state, for a tab's view to take.
+    OpenPopup(SharedState),
     /// A link was Ctrl+clicked or middle-clicked: it opens in a tab behind.
     OpenLinkTab(String),
     /// The page was right-clicked.
     RightClick(RightClick),
     /// The page entered (`true`) or left its fullscreen.
     Fullscreen(bool),
-    /// The tab was opened for a download, and shows nothing: it closes.
+    /// The tab was opened for a download, or its page closed itself, and it
+    /// shows nothing: it closes.
     Close,
     /// Input in the page, for a toolbar hidden while reading (see
     /// `floating.rs`).
@@ -253,14 +257,28 @@ impl Global for WebViews {}
 impl WebView {
     pub fn new(url: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = State::new();
-        {
-            let mut state = state.borrow_mut();
-            state.set_geometry(
-                page_size(window.viewport_size()),
-                window.scale_factor() * PAGE_ZOOM,
-            );
-            state.url = url.to_string();
-        }
+        state.borrow_mut().url = url.to_string();
+        Self::build(state, Some(url), window, cx)
+    }
+
+    /// The view of a window a page opened, from its state (see
+    /// `WebViewEvent::OpenPopup`). CEF makes its browser; the view takes it
+    /// as it comes (`take_browser`).
+    pub fn adopt(state: SharedState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(state, None, window, cx)
+    }
+
+    /// A view of `state`, with a new browser for `url` if given.
+    fn build(
+        state: SharedState,
+        url: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        state.borrow_mut().set_geometry(
+            page_size(window.viewport_size()),
+            window.scale_factor() * PAGE_ZOOM,
+        );
         // Match the display, so Chromium doesn't draw frames nobody sees.
         let frame_rate = window
             .refresh_interval(cx)
@@ -268,7 +286,6 @@ impl WebView {
             .unwrap_or(60)
             .clamp(30, 240);
         state.borrow_mut().pacer = crate::frame_rate::Pacer::new(frame_rate, Instant::now());
-        let shared_texture = std::env::var_os("BRWSR_CPU_FRAMES").is_none();
         state.borrow_mut().page_wanted = crate::subsurface::wanted();
         // The subsurface now, rather than once the view is first drawn: it's
         // ready for the first frame of a tab switched to.
@@ -277,7 +294,9 @@ impl WebView {
         {
             state.borrow_mut().page = page;
         }
-        let browser = client::create_browser(&state.borrow(), url, frame_rate, shared_texture);
+        let browser = url.and_then(|url| {
+            client::create_browser(&state.borrow(), url, frame_rate, client::shared_texture())
+        });
 
         // The page has focus while the view has it and the window is the
         // active one, as in Chrome: without the window, a page that still
@@ -511,8 +530,25 @@ impl WebView {
         self.browser.as_ref().map(|browser| browser.identifier())
     }
 
+    /// Takes the browser CEF made for a popup (see `adopt`), and tells it
+    /// what the view has told none so far: its size and scale (CEF asked
+    /// for them, but laid the page out at the opener's), whether it's seen,
+    /// focus and the frame rate.
+    fn take_browser(&mut self, browser: cef::Browser) {
+        self.browser = Some(browser);
+        let Some(host) = self.host() else { return };
+        host.notify_screen_info_changed();
+        host.was_resized();
+        host.was_hidden(self.told_hidden as _);
+        if self.state.borrow().shared.focused.load(Ordering::Relaxed) {
+            host.set_focus(1);
+        }
+        crate::vsync::set_rate(host, self.wanted_rate.clone(), self.rate_set_at.clone(), 0);
+    }
+
     /// Asks CEF to close the browser; it finishes asynchronously.
     pub fn close(&mut self) {
+        self.state.borrow_mut().closing = true;
         if let Some(browser) = self.browser.take()
             && let Some(host) = browser.host()
         {
@@ -576,6 +612,24 @@ impl WebView {
 
     /// Picks up what CEF's handlers changed since the last batch.
     fn flush(&mut self, cx: &mut Context<Self>) {
+        let (created, closed, closing) = {
+            let mut state = self.state.borrow_mut();
+            (state.created.take(), std::mem::take(&mut state.closed), state.closing)
+        };
+        // Only a popup's view has no browser yet.
+        if let Some(browser) = created
+            && self.browser.is_none()
+            && !closed
+            && !closing
+        {
+            self.take_browser(browser);
+        }
+        if closed {
+            // CEF has let go of the browser already.
+            self.browser = None;
+            self.state.borrow_mut().closing = true;
+            cx.emit(WebViewEvent::Close);
+        }
         self.pace();
         let fullscreen = self.state.borrow_mut().fullscreen_request.take();
         if let Some(fullscreen) = fullscreen
@@ -587,12 +641,13 @@ impl WebView {
         if std::mem::take(&mut self.state.borrow_mut().close_request) {
             cx.emit(WebViewEvent::Close);
         }
-        let (changed, new_frame, open_requests, link_requests, context_menu, origin) = {
+        let (changed, new_frame, open_requests, popups, link_requests, context_menu, origin) = {
             let mut state = self.state.borrow_mut();
             (
                 std::mem::take(&mut state.changed),
                 std::mem::take(&mut state.new_frame),
                 std::mem::take(&mut state.open_requests),
+                std::mem::take(&mut state.popups),
                 std::mem::take(&mut state.link_requests),
                 state.context_menu.take(),
                 state.origin,
@@ -611,6 +666,9 @@ impl WebView {
         self.report();
         for url in open_requests {
             cx.emit(WebViewEvent::OpenTab(url));
+        }
+        for popup in popups {
+            cx.emit(WebViewEvent::OpenPopup(popup));
         }
         for url in link_requests {
             cx.emit(WebViewEvent::OpenLinkTab(url));

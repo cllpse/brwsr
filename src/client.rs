@@ -50,6 +50,10 @@ thread_local! {
     /// The open browsers, on CEF's thread, to tell when the theme or the
     /// toolbar's place changes.
     static BROWSERS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
+    /// Popups allowed and not yet made, on CEF's thread: the opener's
+    /// browser id and CEF's popup id, to the popup's state id. CEF names
+    /// only the first two if it gives up (`on_before_popup_aborted`).
+    static POPUPS: RefCell<HashMap<(i32, i32), usize>> = RefCell::default();
 }
 
 /// The toolbar's band for the dodge script (see `floating.rs`): the share of
@@ -200,6 +204,13 @@ pub fn start_inbox(after: fn(&mut gpui_kit::App), cx: &mut gpui_kit::App) {
     .detach();
 }
 
+/// Sends a change to the state with `id`, for GPUI's thread.
+fn send(id: usize, change: impl FnOnce(&mut State) + Send + 'static) {
+    if let Some(inbox) = INBOX.get() {
+        let _ = inbox.unbounded_send((id, Box::new(change)));
+    }
+}
+
 /// Has the views look at their states again (`after` in `start_inbox`), as
 /// after a change from CEF, for a change made on GPUI's thread where
 /// there's no context to redraw with. No browser has id 0.
@@ -315,9 +326,21 @@ pub struct State {
     /// `cef_cursor_type_t` of the cursor the page wants.
     pub cursor: i32,
 
-    /// Pages this browser asked to open (`target=_blank`, `window.open`), and
-    /// links Ctrl+Shift+clicked: tabs that come to the front.
+    /// Links Ctrl+Shift+clicked, and windows the page opened that CEF
+    /// couldn't be given a browser for: tabs that come to the front.
     pub open_requests: Vec<String>,
+    /// Windows the page opened (`window.open`, `target=_blank`), each with a
+    /// browser CEF makes from this one (see `on_before_popup`), waiting for
+    /// a tab: their states, already receiving that browser's changes.
+    pub popups: Vec<SharedState>,
+    /// A popup's browser, once CEF has made it, for the view to take.
+    pub created: Option<Browser>,
+    /// The view closed the browser (`WebView::close`): its closing is ours,
+    /// not the page's.
+    pub closing: bool,
+    /// The page closed its browser itself (`window.close()`), or CEF gave up
+    /// on making the popup: the tab has nothing left to show.
+    pub closed: bool,
     /// Links Ctrl+clicked or middle-clicked: tabs that open behind.
     pub link_requests: Vec<String>,
     /// The page was right-clicked: the menu to show.
@@ -354,9 +377,15 @@ pub struct State {
 impl State {
     /// A new browser's state, registered for its handlers' changes.
     pub fn new() -> SharedState {
+        Self::adopt(NEXT_ID.fetch_add(1, Ordering::Relaxed), Arc::default())
+    }
+
+    /// The state of a browser whose handlers already report as `id`, with
+    /// `shared`: a popup's, made on CEF's thread (see `on_before_popup`).
+    fn adopt(id: usize, shared: Arc<Shared>) -> SharedState {
         let mut state = State::default();
-        state.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let id = state.id;
+        state.id = id;
+        state.shared = shared;
         let state = StdRc::new(RefCell::new(state));
         STATES.with_borrow_mut(|states| states.insert(id, StdRc::downgrade(&state)));
         state
@@ -463,6 +492,13 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         let _ = STATES.try_with(|states| states.borrow_mut().remove(&self.id));
+        // A popup's browser no view took (its opener's tab closed first)
+        // would stay open, unseen, and hold up shutdown.
+        if let Some(browser) = self.created.take()
+            && let Some(host) = browser.host()
+        {
+            host.close_browser(1);
+        }
     }
 }
 
@@ -488,9 +524,7 @@ struct Handlers {
 impl Handlers {
     /// Sends a change to the browser's state, for GPUI's thread.
     fn send(&self, change: impl FnOnce(&mut State) + Send + 'static) {
-        if let Some(inbox) = INBOX.get() {
-            let _ = inbox.unbounded_send((self.id, Box::new(change)));
-        }
+        send(self.id, change);
     }
 
     /// Sends a change the view shows (`changed`).
@@ -797,28 +831,76 @@ wrap_life_span_handler! {
     }
 
     impl LifeSpanHandler {
+        // New windows become tabs, each with a browser CEF makes from the
+        // page's: the page keeps the window `window.open` returns, and the
+        // new one its `window.opener`. Sign-in windows depend on both:
+        // claude.ai's "Continue with Google" opens two, which post the
+        // result back to the page and close. Cancelled and reopened as
+        // ordinary tabs, as before, they got `null` and had no opener.
         fn on_before_popup(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _popup_id: ::std::os::raw::c_int,
+            popup_id: ::std::os::raw::c_int,
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
             _target_disposition: WindowOpenDisposition,
             _user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
-            _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut BrowserSettings>,
+            window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>,
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
-            // New windows become tabs.
-            if let Some(url) = target_url.map(|url| url.to_string()).filter(|url| !url.is_empty()) {
-                self.handlers.update(move |state| state.open_requests.push(url));
+            let url = target_url.map(|url| url.to_string()).unwrap_or_default();
+            let (Some(browser), Some(window_info), Some(client), Some(settings)) =
+                (browser, window_info, client, settings)
+            else {
+                // Nothing to make the browser with: an ordinary tab, and no
+                // popup.
+                if !url.is_empty() {
+                    self.handlers.update(move |state| state.open_requests.push(url));
+                }
+                return 1;
+            };
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let shared = Arc::new(Shared::default());
+            // CEF asks the popup's size before its tab's view is laid out:
+            // the page's, which it will have.
+            if let Ok(mut geometry) = shared.geometry.lock() {
+                *geometry = self.handlers.geometry();
             }
-            // Cancel the popup itself.
-            1
+            window_info.windowless_rendering_enabled = 1;
+            window_info.shared_texture_enabled = shared_texture() as _;
+            settings.background_color = BACKGROUND;
+            *client = Some(new_client(Handlers {
+                id,
+                shared: shared.clone(),
+            }));
+            POPUPS.with_borrow_mut(|popups| popups.insert((browser.identifier(), popup_id), id));
+            // Before any of the popup's own changes in the inbox, so its
+            // state is there for them.
+            self.handlers.update(move |state| {
+                let popup = State::adopt(id, shared);
+                popup.borrow_mut().url = url;
+                state.popups.push(popup);
+            });
+            0
+        }
+
+        // The popup's tab closes again.
+        fn on_before_popup_aborted(
+            &self,
+            browser: Option<&mut Browser>,
+            popup_id: ::std::os::raw::c_int,
+        ) {
+            let Some(browser) = browser else { return };
+            if let Some(id) =
+                POPUPS.with_borrow_mut(|popups| popups.remove(&(browser.identifier(), popup_id)))
+            {
+                send(id, |state| state.closed = true);
+            }
         }
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
@@ -826,6 +908,11 @@ wrap_life_span_handler! {
             if let Some(browser) = browser {
                 emulate_color_scheme(browser);
                 BROWSERS.with_borrow_mut(|browsers| browsers.push(browser.clone()));
+                let id = self.handlers.id;
+                POPUPS.with_borrow_mut(|popups| popups.retain(|_, popup| *popup != id));
+                // A popup's view takes it; others have theirs already.
+                let browser = browser.clone();
+                self.handlers.send(move |state| state.created = Some(browser));
             }
         }
 
@@ -835,6 +922,13 @@ wrap_life_span_handler! {
                 let id = browser.identifier();
                 BROWSERS.with_borrow_mut(|browsers| browsers.retain(|open| open.identifier() != id));
             }
+            // The page closed itself (`window.close()`, as a sign-in popup
+            // does when done): its tab goes too.
+            self.handlers.send(|state| {
+                if !state.closing {
+                    state.closed = true;
+                }
+            });
         }
     }
 }
@@ -1060,6 +1154,31 @@ mod client_impl {
 
 use client_impl::ClientImpl;
 
+/// Where a page sets no background: opaque white, like Chrome. CEF's
+/// default (0) makes off-screen pages transparent there, which the page's
+/// subsurface (XRGB, alpha ignored) shows as black.
+const BACKGROUND: u32 = 0xFFFF_FFFF;
+
+/// Whether frames come as GPU buffers (dmabufs) rather than as CPU pixels
+/// through `on_paint` (`BRWSR_CPU_FRAMES`).
+pub fn shared_texture() -> bool {
+    std::env::var_os("BRWSR_CPU_FRAMES").is_none()
+}
+
+/// The handlers for one browser, reporting through `handlers`.
+fn new_client(handlers: Handlers) -> Client {
+    ClientImpl::new(
+        RenderHandlerImpl::new(handlers.clone()),
+        DisplayHandlerImpl::new(handlers.clone()),
+        LoadHandlerImpl::new(handlers.clone()),
+        LifeSpanHandlerImpl::new(handlers.clone()),
+        ContextMenuHandlerImpl::new(handlers.clone()),
+        RequestHandlerImpl::new(handlers.clone()),
+        DownloadHandlerImpl::new(handlers.clone()),
+        FocusHandlerImpl::new(handlers),
+    )
+}
+
 /// Creates an off-screen browser for `url`, reporting to `state`, on CEF's
 /// thread; waits for it. `shared_texture` selects the GPU frame path;
 /// otherwise frames come through `on_paint` (CPU).
@@ -1082,23 +1201,10 @@ pub fn create_browser(
         };
         let settings = BrowserSettings {
             windowless_frame_rate: frame_rate,
-            // Opaque white, like Chrome, where a page sets no background.
-            // CEF's default (0) makes off-screen pages transparent there,
-            // which the page's subsurface (XRGB, alpha ignored) shows as
-            // black.
-            background_color: 0xFFFF_FFFF,
+            background_color: BACKGROUND,
             ..Default::default()
         };
-        let mut client = ClientImpl::new(
-            RenderHandlerImpl::new(handlers.clone()),
-            DisplayHandlerImpl::new(handlers.clone()),
-            LoadHandlerImpl::new(handlers.clone()),
-            LifeSpanHandlerImpl::new(handlers.clone()),
-            ContextMenuHandlerImpl::new(handlers.clone()),
-            RequestHandlerImpl::new(handlers.clone()),
-            DownloadHandlerImpl::new(handlers.clone()),
-            FocusHandlerImpl::new(handlers),
-        );
+        let mut client = new_client(handlers);
         // Checks requests against the ad blocker's lists.
         let mut context = crate::adblock::request_context();
         browser_host_create_browser_sync(

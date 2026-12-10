@@ -13,6 +13,7 @@
 //! page's frames (up to the display's refresh rate) don't rebuild it.
 
 use crate::{
+    client::SharedState,
     downloads,
     fades::Fades,
     favicons,
@@ -849,10 +850,37 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Entity<WebView> {
         let view = cx.new(|cx| WebView::new(url, window, cx));
+        self.attach_view(ix, view, window, cx)
+    }
+
+    /// Makes `view` tab `ix`'s page.
+    fn attach_view(
+        &mut self,
+        ix: usize,
+        view: Entity<WebView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<WebView> {
         let tab = &mut self.tabs[ix];
         tab._subscription = Some(cx.subscribe_in(&view, window, Self::on_webview_event));
         tab.view = Some(view.clone());
         view
+    }
+
+    /// Opens a window a page opened in a tab after the active one, as
+    /// `open_tab` does, with the browser CEF made for it (see
+    /// `client::State::popups`). When it closes itself, as a sign-in
+    /// window does, the tab to its left, the page's, comes back.
+    fn open_popup(&mut self, popup: SharedState, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
+        self.insert_tab(ix);
+        let view = cx.new(|cx| WebView::adopt(popup, window, cx));
+        self.attach_view(ix, view, window, cx);
+        self.activate(ix, window, cx);
     }
 
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1799,6 +1827,7 @@ impl Browser {
                 let url = url.clone();
                 self.open_tab(Some(url), window, cx);
             }
+            WebViewEvent::OpenPopup(popup) => self.open_popup(popup.clone(), window, cx),
             WebViewEvent::OpenLinkTab(url) => self.open_link_tab(url.clone(), window, cx),
             WebViewEvent::RightClick(click) => self.on_right_click(view, click, window, cx),
             WebViewEvent::Fullscreen(true) if self.active_view() == Some(view) => {
