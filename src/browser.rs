@@ -97,10 +97,6 @@ const FLOATING_SIDE: f32 = 0.15;
 /// `toolbar::elevation_5`) and less elsewhere.
 const SHADOW_REACH: f32 = 40.;
 
-/// How long the toolbar that's small until used stays full after the
-/// pointer leaves it, so passing out and back in doesn't flicker it.
-const SMALL_AFTER: Duration = Duration::from_millis(600);
-
 /// The widest the small toolbar's site gets; longer ones end in an
 /// ellipsis.
 const SMALL_SITE_WIDTH: f32 = 320.;
@@ -564,11 +560,8 @@ pub struct Browser {
     /// front when it was last shown: a new page shows it.
     hiding: crate::bottom::Hiding,
     hiding_url: String,
-    /// Small until used: whether the pointer is over the floating toolbar
-    /// (or left it less than `SMALL_AFTER` ago), its comings and goings
-    /// counted, and whether the toolbar was last drawn small.
+    /// Small until used: whether the pointer is over the floating toolbar.
     toolbar_hovered: bool,
-    hover_count: u64,
     /// Its way between small and full, from when it was first drawn
     /// floating; its width while small, which follows the site's as tabs'
     /// widths do; and whether it was last drawn less than full.
@@ -664,7 +657,6 @@ impl Browser {
             hiding: crate::bottom::Hiding::default(),
             hiding_url: String::new(),
             toolbar_hovered: false,
-            hover_count: 0,
             morph: None,
             small_width: None,
             small: false,
@@ -1901,30 +1893,13 @@ impl Browser {
         (content, width)
     }
 
-    /// The pointer came over the floating toolbar, or left it. Small until
-    /// used, the toolbar stays full for `SMALL_AFTER` after the pointer
-    /// leaves.
-    fn hover_toolbar(&mut self, hovered: &bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.hover_count += 1;
-        if *hovered {
-            if !self.toolbar_hovered {
-                self.toolbar_hovered = true;
-                cx.notify();
-            }
-            return;
+    /// The pointer came over the floating toolbar, or left it: small until
+    /// used, it grows or shrinks at once.
+    fn hover_toolbar(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.toolbar_hovered != hovered {
+            self.toolbar_hovered = hovered;
+            cx.notify();
         }
-        let count = self.hover_count;
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(SMALL_AFTER).await;
-            this.update_in(cx, |this, _, cx| {
-                if this.hover_count == count && this.toolbar_hovered {
-                    this.toolbar_hovered = false;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Whether the active page is in its fullscreen, so the toolbar hides.
@@ -2962,7 +2937,37 @@ impl Render for Browser {
                     .shadow(toolbar::elevation_5())
                     .when(shape.width < 1., |this| this.overflow_hidden())
                     .occlude()
-                    .on_hover(cx.listener(Self::hover_toolbar))
+                    // Small until used, pointed at by where the pointer is,
+                    // not GPUI's hover: the active tab's grab area occludes
+                    // the toolbar behind it, so over it (or the bookmark
+                    // toggle on it) the toolbar would shrink, then grow under
+                    // the pointer again, over and over.
+                    .when(bottom == Bottom::Small, |this| {
+                        let browser = cx.weak_entity();
+                        this.child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, _| {
+                                    let hover = move |hovered: bool, cx: &mut App| {
+                                        browser.update(cx, |this, cx| this.hover_toolbar(hovered, cx)).ok();
+                                    };
+                                    let hover_out = hover.clone();
+                                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            hover(bounds.contains(&event.position), cx);
+                                        }
+                                    });
+                                    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            hover_out(false, cx);
+                                        }
+                                    });
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                    })
                     // The full toolbar, centered; drawn while narrower too,
                     // unseen, so its field keeps focus.
                     .when(full || shape.full > 0., |this| {
