@@ -1,6 +1,6 @@
 [package]
 name = "brwsr"
-version = "0.12.0"
+version = "0.12.1"
 edition = "2024"
 description = "A web browser for Omarchy, built on GPUI and Chromium (CEF)"
 license = "MIT"
