@@ -351,6 +351,9 @@ pub struct State {
     pub new_frame: bool,
     /// The page's frames that are playing sound (see `audio.rs`).
     pub audible: crate::audio::Audible,
+    /// The page's frames playing a video that keeps the display awake (see
+    /// `video.rs`).
+    pub video: crate::video::Playing,
     /// How far up from the page's bottom edge what it keeps there under the
     /// toolbar reaches, in device pixels, as the dodge script last reported
     /// (see `floating.rs`).
@@ -662,8 +665,8 @@ wrap_display_handler! {
             _source: Option<&CefString>,
             _line: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
-            // The ad blocker's, the sound watcher's and the toolbar's dodge
-            // page scripts talk through the console.
+            // The ad blocker's, the sound and video watchers' and the
+            // toolbar's dodge page scripts talk through the console.
             let (Some(browser), Some(message)) = (browser, message) else {
                 return 0;
             };
@@ -677,6 +680,14 @@ wrap_display_handler! {
                     let was = state.audible.any();
                     state.audible.set(frame, audible);
                     state.changed |= was != state.audible.any();
+                });
+                return 1;
+            }
+            if let Some((frame, video)) = crate::video::report(&message) {
+                self.handlers.send(move |state| {
+                    let was = state.video.any();
+                    state.video.set(frame, video);
+                    state.changed |= was != state.video.any();
                 });
                 return 1;
             }
@@ -786,6 +797,7 @@ wrap_load_handler! {
             if let Some(frame) = frame {
                 crate::adblock::on_load_start(frame);
                 crate::audio::on_load_start(frame);
+                crate::video::on_load_start(frame);
                 let id = CefString::from(&frame.identifier()).to_string();
                 let main = frame.is_main() != 0;
                 let dodge = DODGE.lock().ok().and_then(|dodge| *dodge);
@@ -797,9 +809,10 @@ wrap_load_handler! {
                     run_room_script(frame, room);
                 }
                 self.handlers.send(move |state| {
-                    let was = state.audible.any();
+                    let was = (state.audible.any(), state.video.any());
                     state.audible.loading(&id, main);
-                    state.changed |= was != state.audible.any();
+                    state.video.loading(&id, main);
+                    state.changed |= was != (state.audible.any(), state.video.any());
                     // A new document keeps nothing under the toolbar yet.
                     if main && state.lift > 0. {
                         state.lift = 0.;

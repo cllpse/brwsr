@@ -568,6 +568,9 @@ pub struct Browser {
     morph: Option<crate::floating::Morph>,
     small_width: Option<crate::floating::Tween>,
     small: bool,
+    /// Held while the tab in front plays a video, as Chrome's window holds
+    /// one (see `video.rs`).
+    keep_awake: crate::subsurface::KeepAwake,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -660,6 +663,7 @@ impl Browser {
             morph: None,
             small_width: None,
             small: false,
+            keep_awake: crate::subsurface::KeepAwake::default(),
             _subscriptions: subscriptions,
         };
         // `browser [url or search]...` opens a tab for each, the first one
@@ -681,6 +685,15 @@ impl Browser {
 
     fn active_view(&self) -> Option<&Entity<WebView>> {
         self.tabs.get(self.active)?.view.as_ref()
+    }
+
+    /// Keeps the display awake while the tab in front plays a video. Called
+    /// when the tab in front changes (`activate`) and when a page reports a
+    /// change, not as the window draws: a window on a workspace that isn't
+    /// shown isn't drawn, and its tabs and videos change all the same.
+    fn sync_keep_awake(&mut self, window: &Window, cx: &App) {
+        let video = self.active_view().is_some_and(|view| view.read(cx).plays_video());
+        self.keep_awake.set(video, window);
     }
 
     /// Opens a tab after the active one. `None` opens a blank tab with the
@@ -900,6 +913,7 @@ impl Browser {
             }
         }
         self.active = ix;
+        self.sync_keep_awake(window, cx);
         self.hiding.show();
         // A tab with a page gives the page focus, as if clicked; a new tab
         // waits in the field for something to search or open.
@@ -1803,6 +1817,7 @@ impl Browser {
         match event {
             WebViewEvent::Changed => {
                 self.record_visit(view, cx);
+                self.sync_keep_awake(window, cx);
                 if self.active_view() == Some(view) {
                     // A new page shows a toolbar hidden while reading.
                     let url = view.read(cx).url();

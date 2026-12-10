@@ -388,6 +388,12 @@ impl WebView {
         self.state.borrow().audible.any()
     }
 
+    /// Whether a video playing in the page keeps the display awake (see
+    /// `video.rs`).
+    pub fn plays_video(&self) -> bool {
+        self.state.borrow().video.any()
+    }
+
     pub fn is_loading(&self) -> bool {
         self.state.borrow().loading
     }

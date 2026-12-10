@@ -65,6 +65,10 @@ use wayland_client::{
     },
 };
 use wayland_protocols::wp::{
+    idle_inhibit::zv1::client::{
+        zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+        zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+    },
     linux_dmabuf::zv1::client::{
         zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
         zwp_linux_dmabuf_v1::{self, ZwpLinuxDmabufV1},
@@ -153,6 +157,7 @@ struct Registry {
     dmabuf: Option<ZwpLinuxDmabufV1>,
     viewporter: Option<WpViewporter>,
     presentation: Option<WpPresentation>,
+    idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
     /// The presentation clock is CLOCK_MONOTONIC, ours.
     monotonic_clock: bool,
     /// (format, modifier) pairs the compositor imports.
@@ -541,6 +546,51 @@ impl PageSurface {
             self.surface.commit();
             self.mapped = false;
             self.globals.flush();
+        }
+    }
+}
+
+/// An idle inhibitor on a window's surface, held while asked for: the
+/// compositor keeps the display awake while the window is shown, and says
+/// which window does (see `video.rs`).
+#[derive(Default)]
+pub struct KeepAwake {
+    held: Option<(&'static Globals, ZwpIdleInhibitorV1)>,
+}
+
+impl KeepAwake {
+    /// Takes or lets go of the inhibitor on `window`'s surface. Until our
+    /// globals are bound (setup starts with the first use), it can't be
+    /// taken, and the next call tries again.
+    pub fn set(&mut self, on: bool, window: &Window) {
+        if on == self.held.is_some() {
+            return;
+        }
+        if let Some((globals, inhibitor)) = self.held.take() {
+            inhibitor.destroy();
+            globals.flush();
+            return;
+        }
+        let Ok((globals, surface)) = window_surface(window) else {
+            return;
+        };
+        let inhibitor = {
+            let registry = globals.registry.borrow();
+            let Some(manager) = &registry.idle_inhibit else {
+                return;
+            };
+            manager.create_inhibitor(&surface, &globals.qh, ())
+        };
+        globals.flush();
+        self.held = Some((globals, inhibitor));
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        if let Some((globals, inhibitor)) = self.held.take() {
+            inhibitor.destroy();
+            globals.flush();
         }
     }
 }
@@ -981,6 +1031,9 @@ impl Dispatch<WlRegistry, ()> for Registry {
             }
             "wp_viewporter" => state.viewporter = Some(registry.bind(name, 1, qh, ())),
             "wp_presentation" => state.presentation = Some(registry.bind(name, 1, qh, ())),
+            "zwp_idle_inhibit_manager_v1" => {
+                state.idle_inhibit = Some(registry.bind(name, 1, qh, ()));
+            }
             _ => {}
         }
     }
@@ -1122,6 +1175,8 @@ delegate_noop!(Registry: WpViewporter);
 delegate_noop!(Registry: WpViewport);
 delegate_noop!(Registry: ignore WlSurface);
 delegate_noop!(Registry: ignore WlBuffer);
+delegate_noop!(Registry: ZwpIdleInhibitManagerV1);
+delegate_noop!(Registry: ZwpIdleInhibitorV1);
 
 /// An overlay's buffer, which the compositor releases once done reading it.
 impl Dispatch<WlBuffer, Arc<AtomicBool>> for Registry {

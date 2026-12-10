@@ -43,6 +43,7 @@ mod tab_widths;
 mod theme;
 mod toolbar;
 mod top;
+mod video;
 mod vsync;
 mod webview;
 

@@ -10,6 +10,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 - The tests link libcef.so and find it in `target/bundle-release`, where `./run.sh` puts it: `LD_LIBRARY_PATH=target/bundle-release cargo test --release`. They and `cargo clippy --release --all-targets` are clean; keep them so. One ad block test needs the network and is ignored by default (add `adblock -- --ignored --nocapture`).
 - The profile is `~/.local/share/brwsr`: CEF's data, `history.json`, `bookmarks.json`, `downloads.json` and `settings.json`, and the sites' favicons in `favicons/`. For a throwaway one, set `XDG_DATA_HOME`; downloads go to `XDG_DOWNLOAD_DIR` in `$XDG_CONFIG_HOME/user-dirs.dirs` (link `fontconfig` into a throwaway `XDG_CONFIG_HOME` to keep the font).
 - The tree isn't formatted with `cargo fmt` as a whole: match the style around a change, and use rustfmt on new files.
+- A dev build can run out of sight on a special workspace, started by Hyprland with rules of its own (`hl.dsp.exec_cmd(cmd, { workspace = "special:<name> silent", no_initial_focus = true, no_focus = true })`, which match only that process, not the installed brwsr's window), and be driven through `--remote-debugging-port`. Such a window isn't drawn, and Chromium is told its pages are hidden: no `requestAnimationFrame`, `IntersectionObserver` or `ResizeObserver` callbacks, and a video in a tab that was never shown doesn't start. Test what needs those in a window on screen, or a page script alone in headless Chromium.
 - Tested only on Omarchy (Hyprland), an AMD Radeon 780M (RADV) and a 4K 165 Hz display. `dmabuf.rs` resolves CEF's implicit buffer layout with amdgpu's tiling info; other GPUs are untested.
 
 ## Code map
@@ -21,7 +22,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/client.rs` | One browser's CEF handlers, the `State` GPUI keeps from what they report, the inbox (`start_inbox`), `create_browser`, the pages' light or dark preference (`set_color_scheme`). |
 | `src/webview.rs` | A browser as a GPUI view: input, size, frames, frame rate, hidden tabs, page fullscreen, corner reads. |
 | `src/browser.rs` | The window: toolbar layout, tabs, the Smart Search field, actions and key bindings. |
-| `src/subsurface.rs` | Shows frames in a Wayland subsurface, and the floating toolbar in one above it (`Overlay`); collects `wp_presentation` feedback. |
+| `src/subsurface.rs` | Shows frames in a Wayland subsurface, and the floating toolbar in one above it (`Overlay`); collects `wp_presentation` feedback; holds the window's idle inhibitor (`KeepAwake`). |
 | `src/dmabuf.rs` | Imports CEF's dmabufs into GPUI's Vulkan device, without copies; exports the overlay's buffers. |
 | `src/frame_rate.rs` | The windowless frame rate: the display's, or 30 fps while frames change little. |
 | `src/vsync.rs` | Re-phases Chromium's frame timer against the display's vblanks. |
@@ -39,6 +40,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/adblock.rs` | Ad and tracker blocking: lists, the engine, request and cosmetic filtering. |
 | `src/extensions.rs`, `src/extensions/tabs.js` | Proton Pass from the Chrome Web Store, and the shim that opens its tabs as ours. |
 | `src/audio.rs` | Which tabs are audible, through a script in each frame. |
+| `src/video.rs` | Which tabs play a video that keeps the display awake, through a script in each frame, for the window's idle inhibitor. |
 | `src/clipboard.rs` | Text between Chromium's X11 clipboard and the desktop's, on a thread with its own X11 connection. |
 | `src/keys.rs` | GPUI key and mouse events to CEF's. |
 | `src/perf.rs` | The performance log (`BRWSR_PERF_LOG`): frames, latencies, GPUI's thread, and each kind of process's CPU, GPU and memory, sampled on a thread of its own. |
