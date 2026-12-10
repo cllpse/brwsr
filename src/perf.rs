@@ -347,9 +347,9 @@ pub fn realigned() {
     with(|stats| stats.now.realigns += 1);
 }
 
-/// The toolbar's place as the window draws: `top`, or at the bottom, how it
-/// keeps out of the page's way (`settings::Bottom`'s key); and whether it's
-/// out of its usual place there (hidden, risen or small, see `bottom.rs`).
+/// The toolbar's place as the window draws (`Settings::toolbar_key`), and
+/// whether it's out of its usual place there (hidden, risen or small, see
+/// `floating.rs`).
 /// A new place is logged as an event too.
 pub fn toolbar(place: &'static str, away: bool) {
     with(|stats| {

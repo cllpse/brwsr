@@ -31,8 +31,9 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/suggest.rs` | Smart Search suggestions and inline completion. |
 | `src/library.rs` | History and bookmarks; reading and saving the profile's JSON files. |
 | `src/favicons.rs` | Sites' favicons by host, kept in the profile for suggestions, while history or bookmarks have the host. |
-| `src/settings.rs` | Settings: the toolbar's position, how it keeps out of the page's way at the bottom, and which of its buttons show. |
-| `src/bottom.rs` | The ways the toolbar at the bottom keeps out of the page's way: hiding while reading, the safe-area insets told to pages, the script that finds what to rise above, and the slide between places. |
+| `src/settings.rs` | Settings: the toolbar's position, whether it's displayed on top of the page and how it shows there, and which of its buttons show. |
+| `src/floating.rs` | The toolbar displayed on top of the page: the script that finds what it rises above at the bottom, hiding while reading, small until used, and its moves. |
+| `src/top.rs` | The toolbar on top of the page at the top: the script that makes room for it at the top of pages. |
 | `src/downloads.rs` | Downloads: the download folder, file names, the list, cancelling, opening files. |
 | `src/pages.rs` | The `brwsr://` pages: history, bookmarks, downloads and settings, and the requests they post. |
 | `src/adblock.rs` | Ad and tracker blocking: lists, the engine, request and cosmetic filtering. |

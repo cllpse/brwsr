@@ -65,8 +65,8 @@ pub enum WebViewEvent {
     /// The tab was opened for a download, and shows nothing: it closes.
     Close,
     /// Input in the page, for a toolbar hidden while reading (see
-    /// `bottom.rs`).
-    Reading(crate::bottom::Reading),
+    /// `floating.rs`).
+    Reading(crate::floating::Reading),
 }
 
 /// What a right-click in the page was on.
@@ -360,7 +360,7 @@ impl WebView {
 
     /// Whether the page is playing sound (see `audio.rs`).
     /// How far up from the page's bottom edge what it keeps there under the
-    /// toolbar reaches, in device pixels (see `bottom.rs`).
+    /// toolbar reaches, in device pixels (see `floating.rs`).
     pub fn lift(&self) -> f32 {
         self.state.borrow().lift
     }
@@ -975,8 +975,13 @@ impl Render for WebView {
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.input(crate::perf::Input::Move);
-                if event.position.y >= window.viewport_size().height - px(crate::bottom::EDGE) {
-                    cx.emit(WebViewEvent::Reading(crate::bottom::Reading::Edge));
+                // Near the window's top or bottom edge, for a toolbar
+                // hidden there.
+                let edge = px(crate::floating::EDGE);
+                if event.position.y >= window.viewport_size().height - edge {
+                    cx.emit(WebViewEvent::Reading(crate::floating::Reading::Edge(crate::settings::Position::Bottom)));
+                } else if event.position.y <= edge {
+                    cx.emit(WebViewEvent::Reading(crate::floating::Reading::Edge(crate::settings::Position::Top)));
                 }
                 let flags = keys::modifiers(&event.modifiers, event.pressed_button);
                 let mouse = this.mouse_event(event.position, flags);
@@ -998,7 +1003,7 @@ impl Render for WebView {
                 // Positive is up the page, as CEF takes it.
                 let by = f32::from(delta.y);
                 if by != 0. {
-                    use crate::bottom::Reading;
+                    use crate::floating::Reading;
                     cx.emit(WebViewEvent::Reading(if by > 0. { Reading::Up(by) } else { Reading::Down(-by) }));
                 }
                 let mouse = this.mouse_event(event.position, keys::modifiers(&event.modifiers, None));
@@ -1023,7 +1028,7 @@ impl Render for WebView {
                     crate::clipboard::offer_to_pages(cx);
                 }
                 let modifiers = &event.keystroke.modifiers;
-                if let Some(reading) = crate::bottom::reading_for_key(
+                if let Some(reading) = crate::floating::reading_for_key(
                     &event.keystroke.key,
                     modifiers.shift,
                     modifiers.control || modifiers.alt || modifiers.platform,

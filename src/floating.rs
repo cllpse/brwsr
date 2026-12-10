@@ -1,32 +1,29 @@
-//! How the toolbar at the bottom keeps out of the page's way, as chosen at
-//! brwsr://settings (`settings::Bottom`). Floating over the page, it covers
-//! a band near the window's bottom edge: where chat apps keep their message
-//! fields, sites their cookie banners, and video players their controls.
+//! The toolbar displayed on top of the page (`Toggle::OnTop` in
+//! `settings.rs`): floating over it, at the top or the bottom, it covers a
+//! band of the page, and keeps out of its way.
 //!
-//! - Hidden while reading: [`Hiding`] follows the reader's input in the
-//!   page, as mobile browsers do. Moving down the page or typing in it hides
-//!   the toolbar; moving back up, or pointing at the window's bottom edge,
-//!   shows it. brwsr forwards every wheel event and key, so it sees the
-//!   direction even where a page scrolls a panel of its own.
-//! - Told to pages: Chromium's DevTools sets the safe-area insets CSS reads
-//!   with `env(safe-area-inset-bottom)` ([`safe_area_message`]), as phones
-//!   report their home bar. Pages made for phones keep their bars and fields
-//!   above it. Tested on CEF 158 (2026-12-09): a page's
-//!   `padding-bottom: env(safe-area-inset-bottom)` went from 0 to the inset,
-//!   with or without `viewport-fit=cover`.
-//! - Out of the way: a script in each page's main frame ([`dodge_script`])
-//!   finds what the page keeps at its bottom under the toolbar and reports
-//!   how far up it reaches, through the console as `audio.rs`'s does. The
-//!   toolbar rises above it.
-//! - Small until used: the toolbar shows just the site until pointed at or
-//!   its field is focused (`Browser::render`), and [`Morph`]s between the
-//!   two.
+//! - At the bottom, where chat apps keep their message fields, sites their
+//!   cookie banners and video players their controls, it rises above what
+//!   stays there: a script in each page's main frame ([`dodge_script`])
+//!   finds what the page keeps under the toolbar and reports how far up it
+//!   reaches, through the console as `audio.rs`'s does. At the top, pages
+//!   make room for it instead (`top.rs`).
+//! - Hidden while reading (`settings::Show::Hide`): [`Hiding`] follows the
+//!   reader's input in the page, as mobile browsers do. Moving down the page
+//!   or typing in it hides the toolbar; moving back up, or pointing at the
+//!   window's edge under it, shows it. brwsr forwards every wheel event and
+//!   key, so it sees the direction even where a page scrolls a panel of its
+//!   own.
+//! - Small until used (`settings::Show::Small`): the toolbar shows just the
+//!   site until pointed at or its field is focused (`Browser::render`), and
+//!   [`Morph`]s between the two.
 //!
 //! The toolbar moves as the desktop's windows do ([`Tween`], `motion.rs`):
 //! it rises out of the way as a window moves, and comes back into sight and
 //! leaves it as a window opens and closes.
 
 use crate::motion::{self, Motion};
+use crate::settings::Position;
 use std::time::Instant;
 
 /// What the reader did in the page, for a toolbar hidden while reading.
@@ -39,8 +36,9 @@ pub enum Reading {
     Up(f32),
     /// Typed into the page.
     Typed,
-    /// Pointed at the window's bottom edge.
-    Edge,
+    /// Pointed at the window's top or bottom edge: only the one the toolbar
+    /// is at brings it back.
+    Edge(Position),
 }
 
 /// How far the page has to move one way before the toolbar follows: less
@@ -51,9 +49,9 @@ pub const TRAVEL: f32 = 24.;
 /// What a key that scrolls counts for: enough on its own.
 pub const KEY_TRAVEL: f32 = TRAVEL;
 
-/// How near the window's bottom edge the pointer brings a hidden toolbar
-/// back: under where the toolbar shows, so what it then covers isn't what
-/// the pointer is on.
+/// How near the window's edge the pointer brings a hidden toolbar back:
+/// beyond where the toolbar shows, so what it then covers isn't what the
+/// pointer is on.
 pub const EDGE: f32 = 24.;
 
 /// What a key pressed in the page means for a toolbar hidden while reading:
@@ -98,7 +96,7 @@ impl Hiding {
                 self.hidden && -self.travel < TRAVEL
             }
             Reading::Typed => true,
-            Reading::Edge => false,
+            Reading::Edge(_) => false,
         };
         self.set(hidden)
     }
@@ -147,6 +145,11 @@ impl Tween {
     /// Still on its way: draw again next frame.
     pub fn moving(&self, now: Instant) -> bool {
         self.started.is_some_and(|started| !self.motion.done(now - started))
+    }
+
+    /// Where it's headed.
+    pub fn target(&self) -> f32 {
+        self.to
     }
 
     pub fn value(&self, now: Instant) -> f32 {
@@ -215,15 +218,6 @@ impl Morph {
     }
 }
 
-/// The DevTools message that tells a page how much of its bottom the
-/// toolbar covers, in CSS pixels; 0 tells it nothing is (as without the
-/// override: desktop pages read 0).
-pub fn safe_area_message(bottom: u32) -> String {
-    format!(
-        r#"{{"id":2,"method":"Emulation.setSafeAreaInsetsOverride","params":{{"insets":{{"top":0,"topMax":0,"left":0,"leftMax":0,"right":0,"rightMax":0,"bottom":{bottom},"bottomMax":{bottom}}}}}}}"#
-    )
-}
-
 /// Starts the dodge script's messages on the console.
 const MARKER: &str = "\u{1}brwsr-dodge:";
 
@@ -233,8 +227,9 @@ const MARKER: &str = "\u{1}brwsr-dodge:";
 const MOST: f32 = 0.4;
 
 /// How often, at most, the script looks again after the page changed, in
-/// milliseconds.
-const THROTTLE_MS: u32 = 150;
+/// milliseconds; it looks once the page is idle after that, too (see
+/// `PAGE_SCRIPT`).
+pub const THROTTLE_MS: u32 = 150;
 
 /// Finds what the page keeps at its bottom under the toolbar: in the
 /// toolbar's band (`side` of the width in from each side; `bottom` above
@@ -246,9 +241,15 @@ const THROTTLE_MS: u32 = 150;
 /// A focused field under the toolbar counts too. It reports how far up from
 /// the page's bottom they reach, in device pixels, when that changes.
 ///
-/// It looks again, at most every `throttle` ms, as the page changes,
-/// scrolls, resizes or moves focus. Run again, it takes a new band;
-/// `stop()` on `window[Symbol.for(marker)]` ends it.
+/// It looks at ten points in the band, in two rows. It looks again, at most
+/// every `throttle` ms, as the page changes, scrolls, resizes or moves
+/// focus, and only while the page is idle: after it has drawn, so the
+/// page's layout is already done and the look doesn't force it, and a point
+/// at a time, so it never holds up the page's own work (`schedule`). It
+/// doesn't watch inline styles: pages that animate in script rewrite them
+/// every frame, which would have it look all through a playing video (a
+/// banner is put in, or its class changes, as it comes up). Run again, it
+/// takes a new band; `stop()` on `window[Symbol.for(marker)]` ends it.
 const PAGE_SCRIPT: &str = r#"(marker, side, bottom, height, most, throttle) => {
   const key = Symbol.for(marker);
   if (window[key]) { window[key].place(side, bottom, height); return; }
@@ -275,26 +276,27 @@ const PAGE_SCRIPT: &str = r#"(marker, side, bottom, height, most, throttle) => {
     || e.tagName === 'TEXTAREA'
     || (e.tagName === 'INPUT' && !/^(button|checkbox|radio|range|submit|reset|file|color|image|hidden)$/.test(e.type)));
 
-  const check = () => {
-    timer = 0;
-    if (!on || document.hidden) return;
+  // A look over the toolbar's band, a point at a time (see `schedule`).
+  function* look() {
     const dpr = devicePixelRatio, w = innerWidth, h = innerHeight;
     const top = h - (bottom + height) / dpr, low = h - bottom / dpr;
     const left = w * side, right = w * (1 - side);
     let reach = 0;
     const seen = new Set();
-    for (const fx of [0.02, 0.25, 0.5, 0.75, 0.98]) {
-      for (const fy of [0.1, 0.5, 0.9]) {
+    for (const fy of [0.25, 0.75]) {
+      for (const fx of [0.02, 0.25, 0.5, 0.75, 0.98]) {
         const hit = document.elementFromPoint(left + (right - left) * fx, top + (low - top) * fy);
-        if (!hit || seen.has(hit)) continue;
-        seen.add(hit);
-        let box = null;
-        for (let a = hit; a && a.nodeType === 1 && a !== document.body; a = a.parentElement) {
-          const rect = a.getBoundingClientRect();
-          if (rect.height > h * most) break;
-          box = rect;
+        if (hit && !seen.has(hit)) {
+          seen.add(hit);
+          let box = null;
+          for (let a = hit; a && a.nodeType === 1 && a !== document.body; a = a.parentElement) {
+            const rect = a.getBoundingClientRect();
+            if (rect.height > h * most) break;
+            box = rect;
+          }
+          if (box && stays(hit)) reach = Math.max(reach, h - box.top);
         }
-        if (box && stays(hit)) reach = Math.max(reach, h - box.top);
+        yield;
       }
     }
     const focused = document.activeElement;
@@ -309,12 +311,41 @@ const PAGE_SCRIPT: &str = r#"(marker, side, bottom, height, most, throttle) => {
       reported = lift;
       send(marker + lift);
     }
+  }
+  // Looks once the page is idle after drawing, so its layout is done, and
+  // only while it stays idle: a hit test costs up to 0.3 ms on a YouTube
+  // video's page, so a look is spread over idle periods, a point at a time,
+  // and never holds up a frame. Again at most every `throttle` ms, and less
+  // often where looking costs more, so it takes at most a twentieth of the
+  // page's time.
+  let pass = null, again = false, cost = 0, last = 0;
+  const step = (deadline) => {
+    if (!on || document.hidden) { pass = null; return; }
+    const began = performance.now();
+    let done;
+    do { done = pass.next().done; } while (!done && deadline.timeRemaining() > 1);
+    cost += performance.now() - began;
+    if (!done) { requestIdleCallback(step, { timeout: throttle }); return; }
+    pass = null;
+    last = cost;
+    if (again) { again = false; schedule(); }
   };
-  const schedule = () => { if (on && !timer) timer = setTimeout(check, throttle); };
+  const schedule = () => {
+    if (!on) return;
+    if (pass) { again = true; return; }
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = 0;
+      if (!on || document.hidden) return;
+      pass = look();
+      cost = 0;
+      requestIdleCallback(step, { timeout: throttle });
+    }, Math.max(throttle, last * 20));
+  };
 
   new MutationObserver(schedule).observe(document, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ['class', 'style', 'hidden', 'open'],
+    attributeFilter: ['class', 'hidden', 'open'],
   });
   for (const type of ['scroll', 'resize', 'focusin', 'focusout', 'transitionend', 'animationend', 'visibilitychange', 'load']) {
     addEventListener(type, schedule, { capture: true, passive: true });
@@ -373,7 +404,7 @@ mod tests {
         assert!(hiding.read(Reading::Up(10.)));
         assert!(!hiding.hidden());
         assert!(hiding.read(Reading::Typed));
-        assert!(hiding.read(Reading::Edge));
+        assert!(hiding.read(Reading::Edge(Position::Bottom)));
         assert!(hiding.read(Reading::Typed));
         assert!(hiding.show());
         assert!(!hiding.show());
@@ -460,6 +491,5 @@ mod tests {
         assert_eq!(report("\u{1}brwsr-dodge:-3"), None);
         assert_eq!(report("\u{1}brwsr-audio:{}"), None);
         assert!(dodge_script(0.15, 96., 84.).contains("brwsr-dodge"));
-        assert!(safe_area_message(75).contains(r#""bottom":75,"bottomMax":75"#));
     }
 }

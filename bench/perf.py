@@ -6,15 +6,14 @@ usage: bench/perf.py [log.jsonl ...] [--host H] [--toolbar T] [--json]
 With no file, reads the newest log in ~/.local/state/brwsr/perf (or under
 $XDG_STATE_HOME). Several files are summarized together. --host keeps only
 the seconds when that site was in front; --toolbar only those with the
-toolbar placed so (top, over, below, hide, tell, dodge or small). --json
-prints the summary as JSON.
+toolbar placed so (as in the context). --json prints the summary as JSON.
 
 The report splits the time by what the browser was doing, from each
 sample's input and context: scrolling, other input, loading, playing sound,
 animating (frames without input), and idle (none of these). The costs that
 matter differ by state, and an average over all of it hides them. A table
-by the toolbar's place compares the ways the toolbar at the bottom keeps
-out of the page's way (src/bottom.rs) over the time that wasn't idle.
+by the toolbar's place compares its places (src/settings.rs) over the time
+that wasn't idle.
 
 A log is JSON lines. Events: `start` (version, CEF, environment, and
 process_age_ms: how long the process had run when the log started),
@@ -27,10 +26,12 @@ A `sample` covers `dt` seconds (1, or 10 while idle). CPU is in % of one
 core everywhere.
   context     tabs, how many load or play sound, the tab in front (host,
               frame rate given to Chromium, loading, audible, window_hidden),
-              the display's refresh rate, the toolbar's place (toolbar: top,
-              or at the bottom over, below, hide, tell, dodge or small, as
-              settings.rs's Bottom) and whether it was out of its usual
-              place there (toolbar_away: hidden, risen or small)
+              the display's refresh rate, the toolbar's place (toolbar: top
+              or below, spanning the window; displayed on top of the page,
+              top-over, top-hide or top-small at the top, over, hide or
+              small at the bottom; up to 0.12 also tell and dodge, at the
+              bottom) and whether it was out of its usual place there
+              (toolbar_away: hidden, risen or small)
   input       events by kind: scroll, key (presses), click (presses), move,
               other (releases)
   frames      painted: frames Chromium painted, all tabs; superseded: of

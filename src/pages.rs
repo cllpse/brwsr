@@ -11,7 +11,7 @@
 use crate::{
     downloads::{self, Download, Downloads, Status},
     library::{self, Library},
-    settings::{self, Bottom, Button, Settings, Toggle},
+    settings::{self, Button, Position, Settings, Show, Toggle},
 };
 use cef::{wrapper::stream_resource_handler::StreamResourceHandler, *};
 use std::{borrow::Cow, fmt::Write as _, sync::Mutex};
@@ -134,8 +134,11 @@ wrap_scheme_handler_factory! {
                             settings.set(toggle, on);
                         }
                     }
-                    if let Some(bottom) = values("bottom").iter().find_map(|key| Bottom::from_key(key)) {
-                        settings.set_bottom(bottom);
+                    if let Some(position) = values("position").iter().find_map(|key| Position::from_key(key)) {
+                        settings.set_position(position);
+                    }
+                    if let Some(show) = values("show").iter().find_map(|key| Show::from_key(key)) {
+                        settings.set_show(show);
                     }
                     ("text/plain", "ok".into())
                 }
@@ -376,9 +379,10 @@ fn settings_page(settings: &Settings) -> String {
         .chain([row(None, "Settings", "Right", "Opens this page. Always shown.")])
         .collect();
     let content = format!(
-        r#"<h2>Toolbar</h2>{}<h2>With the toolbar at the bottom</h2>{}<h2>Toolbar buttons</h2>{}"#,
+        r#"<h2>Toolbar</h2>{}<h2>Position</h2>{}<h2>While displayed on top</h2>{}<h2>Toolbar buttons</h2>{}"#,
         toggles(settings),
-        bottom_choices(settings),
+        position_choices(settings),
+        show_choices(settings),
         table(SETTINGS_COLUMNS, &rows, "")
     );
     page_html("Settings", &content, Some((SETTINGS_BUTTONS, SETTINGS_ACTIONS)))
@@ -399,14 +403,14 @@ fn toggles(settings: &Settings) -> String {
             // (scrolling at 4K, 165 Hz on a Radeon 780M, 2026-12-05). In
             // everyday use with YouTube playing (2026-12-09), the machine's
             // GPU went from 24% to 11% busy and power from 13.8 to 10.0 W.
-            Toggle::ToolbarAtBottom => (
-                "At the bottom",
-                "Floats the toolbar over the bottom of the page instead of above it.",
+            Toggle::OnTop => (
+                "Display on top",
+                "Floats the toolbar over the page, which scrolls under it. At the top, pages make room for it. At the bottom, it rises above what stays at the bottom of the page under it, such as a cookie banner or a message field.",
             ),
         };
         let _ = write!(
             html,
-            r#"<tr data-key="{}" class="toggle"><td class="pick"><input type="checkbox" aria-label="On"{}></td><td>{}</td><td>{}</td></tr>"#,
+            r#"<tr data-key="{}" class="toggle"><td class="pick"><input type="checkbox" aria-label="On"{}></td><td>{}</td><td class="wrap">{}</td></tr>"#,
             toggle.key(),
             if settings.is_on(toggle) { " checked" } else { "" },
             escape(name),
@@ -417,50 +421,54 @@ fn toggles(settings: &Settings) -> String {
     html
 }
 
-/// How the toolbar at the bottom keeps out of the page's way: a row each,
-/// one chosen. Rows are classed `choice`, apart from the buttons' selection.
-/// Dimmed (`off`) while the toolbar is at the top, where they don't apply.
-fn bottom_choices(settings: &Settings) -> String {
-    let off = if settings.is_on(Toggle::ToolbarAtBottom) { "" } else { " off" };
+/// One of several, a row each with its radio button named `name`; rows are
+/// classed `choice`, apart from the buttons' selection. `off` dims them,
+/// where they don't apply.
+fn choices(id: &str, name: &str, off: bool, rows: &[(&str, &str, &str, bool)]) -> String {
+    let off = if off { " off" } else { "" };
     let mut html = format!(
-        r#"<table id="bottom" class="choices{off}"><thead><tr><th class="pick"></th><th>Setting</th><th>Does</th></tr></thead><tbody>"#,
+        r#"<table id="{id}" class="choices{off}"><thead><tr><th class="pick"></th><th>Setting</th><th>Does</th></tr></thead><tbody>"#,
     );
-    let chosen = settings.bottom();
-    for bottom in Bottom::ALL {
-        let (name, does) = match bottom {
-            Bottom::Over => ("Over the page", "Floats over the page, always in sight."),
-            Bottom::Below => (
-                "Below the page",
-                "Spans the window under the page, which ends above it, so nothing is covered.",
-            ),
-            Bottom::Hide => (
-                "Hidden while reading",
-                "Slides away as you scroll down or type in the page. Scrolling up, pointing at the window's bottom edge, Ctrl+L or another tab brings it back.",
-            ),
-            Bottom::Tell => (
-                "Told to pages",
-                "Floats over the page and tells it how much it covers, as phones tell pages about their home bar. Pages made for phones keep their bars and fields clear of it.",
-            ),
-            Bottom::Dodge => (
-                "Out of the way",
-                "Rises above what stays at the bottom of the page under it, such as a cookie banner, a message field or video controls.",
-            ),
-            Bottom::Small => (
-                "Small until used",
-                "Shows just the site's name until pointed at, or Ctrl+L.",
-            ),
-        };
+    for &(key, label, does, chosen) in rows {
         let _ = write!(
             html,
-            r#"<tr data-key="{}" class="choice"><td class="pick"><input type="radio" name="bottom" aria-label="Chosen"{}></td><td>{}</td><td class="wrap">{}</td></tr>"#,
-            bottom.key(),
-            if bottom == chosen { " checked" } else { "" },
-            escape(name),
+            r#"<tr data-key="{key}" class="choice"><td class="pick"><input type="radio" name="{name}" aria-label="Chosen"{}></td><td>{}</td><td class="wrap">{}</td></tr>"#,
+            if chosen { " checked" } else { "" },
+            escape(label),
             escape(does),
         );
     }
     html.push_str("</tbody></table>");
     html
+}
+
+/// Where the toolbar is.
+fn position_choices(settings: &Settings) -> String {
+    let rows = Position::ALL.map(|position| {
+        let (label, does) = match position {
+            Position::Top => ("Top", "At the top of the window."),
+            Position::Bottom => ("Bottom", "At the bottom of the window."),
+        };
+        (position.key(), label, does, position == settings.position())
+    });
+    choices("position", "position", false, &rows)
+}
+
+/// How the toolbar shows while displayed on top of the page; dimmed while
+/// it isn't.
+fn show_choices(settings: &Settings) -> String {
+    let rows = Show::ALL.map(|show| {
+        let (label, does) = match show {
+            Show::Always => ("Always shown", "Always in sight."),
+            Show::Hide => (
+                "Hidden while reading",
+                "Slides away as you scroll down or type in the page. Scrolling up, pointing at the window's edge it hid behind, Ctrl+L or another tab brings it back.",
+            ),
+            Show::Small => ("Small until used", "Shows just the site's name until pointed at, or Ctrl+L."),
+        };
+        (show.key(), label, does, show == settings.show())
+    });
+    choices("show", "show", !settings.is_on(Toggle::OnTop), &rows)
 }
 
 /// A button's name, where it is, and what it does, for the settings page.
@@ -725,8 +733,8 @@ setTimeout(follow, 1000);
 const SETTINGS_BUTTONS: &str = r#"<span id="count"></span>"#;
 
 /// A button's checkbox shows or hides it, and a setting's turns it on or
-/// off, at once, as does choosing how the toolbar at the bottom keeps out
-/// of the way. Those choices dim while the toolbar is at the top.
+/// off, at once, as does choosing the toolbar's position or how it shows on
+/// top of the page. Those choices dim while it isn't on top.
 const SETTINGS_ACTIONS: &str = r#"
 const KEY = 'key';
 function changed(n) {
@@ -740,8 +748,8 @@ for (const row of document.querySelectorAll('tr.toggle')) {
   row.addEventListener('click', event => {
     if (event.target !== box) box.checked = !box.checked;
     set([row], 'on', 'off');
-    if (row.dataset.key === 'toolbar-at-bottom') {
-      document.getElementById('bottom').classList.toggle('off', !box.checked);
+    if (row.dataset.key === 'on-top') {
+      document.getElementById('show').classList.toggle('off', !box.checked);
     }
   });
 }
@@ -749,7 +757,7 @@ for (const row of document.querySelectorAll('tr.choice')) {
   const radio = row.querySelector('input');
   row.addEventListener('click', () => {
     radio.checked = true;
-    fetch('set?' + new URLSearchParams([['bottom', row.dataset.key]]), { method: 'POST' });
+    fetch('set?' + new URLSearchParams([[radio.name, row.dataset.key]]), { method: 'POST' });
   });
 }
 update();

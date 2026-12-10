@@ -18,7 +18,6 @@
 
 mod adblock;
 mod audio;
-mod bottom;
 mod browser;
 mod cef_app;
 mod client;
@@ -29,6 +28,7 @@ mod downloads;
 mod extensions;
 mod fades;
 mod favicons;
+mod floating;
 mod frame_rate;
 mod keys;
 mod library;
@@ -42,6 +42,7 @@ mod suggest;
 mod tab_widths;
 mod theme;
 mod toolbar;
+mod top;
 mod vsync;
 mod webview;
 

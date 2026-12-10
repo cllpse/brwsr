@@ -22,7 +22,7 @@ use std::{
     rc::{Rc as StdRc, Weak},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -48,40 +48,23 @@ static COLOR_SCHEME: AtomicU8 = AtomicU8::new(0);
 
 thread_local! {
     /// The open browsers, on CEF's thread, to tell when the theme or the
-    /// toolbar at the bottom changes.
+    /// toolbar's place changes.
     static BROWSERS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
 }
 
-/// How much of pages' bottoms the toolbar covers, in CSS pixels, as told
-/// them (see `set_safe_area`); 0 for nothing.
-static SAFE_AREA: AtomicU32 = AtomicU32::new(0);
-
-/// The toolbar's band for the dodge script (see `bottom.rs`): the share of
+/// The toolbar's band for the dodge script (see `floating.rs`): the share of
 /// the width it leaves each side, and its distance from the bottom and
 /// height in device pixels; `None` while the toolbar doesn't dodge.
 static DODGE: Mutex<Option<[f32; 3]>> = Mutex::new(None);
 
-/// Tells pages how much of their bottom the toolbar covers, in CSS pixels,
-/// through the safe-area insets (`env(safe-area-inset-bottom)`, see
-/// `bottom.rs`); 0 tells them nothing is covered.
-pub fn set_safe_area(bottom: u32) {
-    if SAFE_AREA.swap(bottom, Ordering::SeqCst) != bottom {
-        crate::cef_app::post_to_ui_thread(|| {
-            BROWSERS.with_borrow(|browsers| browsers.iter().for_each(emulate_safe_area));
-        });
-    }
-}
-
-/// Tells `browser`'s pages what `SAFE_AREA` says. On CEF's thread.
-fn emulate_safe_area(browser: &Browser) {
-    let message = crate::bottom::safe_area_message(SAFE_AREA.load(Ordering::SeqCst));
-    if let Some(host) = browser.host() {
-        host.send_dev_tools_message(Some(message.as_bytes()));
-    }
-}
+/// The room pages make at their top for the toolbar floating there (see
+/// `top.rs`): from the window's top edge to just below the toolbar, in
+/// device pixels, and the share of the width the toolbar leaves each side;
+/// `None` while it doesn't float there.
+static ROOM: Mutex<Option<[f32; 2]>> = Mutex::new(None);
 
 /// Has pages' main frames look for what they keep under the toolbar's band
-/// (`side`, `bottom`, `height`, see `bottom::dodge_script`), or, with
+/// (`side`, `bottom`, `height`, see `floating::dodge_script`), or, with
 /// `None`, stop looking.
 pub fn set_dodge(band: Option<[f32; 3]>) {
     let Ok(mut dodge) = DODGE.lock() else { return };
@@ -109,8 +92,43 @@ fn run_dodge_script(frame: &Frame, band: Option<[f32; 3]>) {
         return;
     }
     let script = match band {
-        Some([side, bottom, height]) => crate::bottom::dodge_script(side, bottom, height),
-        None => crate::bottom::stop_script(),
+        Some([side, bottom, height]) => crate::floating::dodge_script(side, bottom, height),
+        None => crate::floating::stop_script(),
+    };
+    frame.execute_java_script(Some(&script.as_str().into()), Some(&url.as_str().into()), 0);
+}
+
+/// Has pages' main frames make room at their top for the toolbar (`room`
+/// and `side`, see `top::room_script`), or, with `None`, give it back.
+pub fn set_room(room: Option<[f32; 2]>) {
+    let Ok(mut kept) = ROOM.lock() else { return };
+    if *kept == room {
+        return;
+    }
+    *kept = room;
+    drop(kept);
+    crate::cef_app::post_to_ui_thread(move || {
+        BROWSERS.with_borrow(|browsers| {
+            for browser in browsers {
+                if let Some(frame) = browser.main_frame() {
+                    run_room_script(&frame, room);
+                }
+            }
+        });
+    });
+}
+
+/// Starts the room script in `frame`, or changes its room; with `None`,
+/// gives the page its own layout back. For pages on the web and brwsr's
+/// own, which would start under the toolbar too.
+fn run_room_script(frame: &Frame, room: Option<[f32; 2]>) {
+    let url = CefString::from(&frame.url()).to_string();
+    if !["http:", "https:", "file:", "brwsr:"].iter().any(|scheme| url.starts_with(scheme)) {
+        return;
+    }
+    let script = match room {
+        Some([room, side]) => crate::top::room_script(room, side),
+        None => crate::top::stop_script(),
     };
     frame.execute_java_script(Some(&script.as_str().into()), Some(&url.as_str().into()), 0);
 }
@@ -312,7 +330,7 @@ pub struct State {
     pub audible: crate::audio::Audible,
     /// How far up from the page's bottom edge what it keeps there under the
     /// toolbar reaches, in device pixels, as the dodge script last reported
-    /// (see `bottom.rs`).
+    /// (see `floating.rs`).
     pub lift: f32,
     /// How often the page should be drawn, from what its frames change and
     /// its input (see `frame_rate.rs`).
@@ -616,7 +634,7 @@ wrap_display_handler! {
                 return 0;
             };
             let message = message.to_string();
-            if let Some(lift) = crate::bottom::report(&message) {
+            if let Some(lift) = crate::floating::report(&message) {
                 self.handlers.update(move |state| state.lift = lift);
                 return 1;
             }
@@ -736,18 +754,13 @@ wrap_load_handler! {
                 crate::audio::on_load_start(frame);
                 let id = CefString::from(&frame.identifier()).to_string();
                 let main = frame.is_main() != 0;
-                // The safe-area override doesn't outlast a page in another
-                // process (tested on CEF 158, 2026-12-09), so each page gets
-                // it again.
-                if main
-                    && SAFE_AREA.load(Ordering::SeqCst) > 0
-                    && let Some(browser) = browser
-                {
-                    emulate_safe_area(browser);
-                }
                 let dodge = DODGE.lock().ok().and_then(|dodge| *dodge);
                 if main && dodge.is_some() {
                     run_dodge_script(frame, dodge);
+                }
+                let room = ROOM.lock().ok().and_then(|room| *room);
+                if main && room.is_some() {
+                    run_room_script(frame, room);
                 }
                 self.handlers.send(move |state| {
                     let was = state.audible.any();
@@ -812,9 +825,6 @@ wrap_life_span_handler! {
             OPEN_BROWSERS.fetch_add(1, Ordering::SeqCst);
             if let Some(browser) = browser {
                 emulate_color_scheme(browser);
-                if SAFE_AREA.load(Ordering::SeqCst) > 0 {
-                    emulate_safe_area(browser);
-                }
                 BROWSERS.with_borrow_mut(|browsers| browsers.push(browser.clone()));
             }
         }
