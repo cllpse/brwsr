@@ -16,7 +16,7 @@ use crate::{
     downloads,
     fades::Fades,
     favicons,
-    library, pages,
+    library, motion, pages,
     settings::{self, Bottom, Button, Toggle},
     theme::Look,
     toolbar::{self, Icon, icon, icon_button, pill},
@@ -100,6 +100,10 @@ const SHADOW_REACH: f32 = 40.;
 /// How long the toolbar that's small until used stays full after the
 /// pointer leaves it, so passing out and back in doesn't flicker it.
 const SMALL_AFTER: Duration = Duration::from_millis(600);
+
+/// The widest the small toolbar's site gets; longer ones end in an
+/// ellipsis.
+const SMALL_SITE_WIDTH: f32 = 320.;
 
 /// The page's zoom, as `webview.rs` sets it: CSS pixels are this many of
 /// GPUI's.
@@ -249,7 +253,7 @@ pub struct BrowserWindow {
     overlay: Option<Overlay>,
     /// The floating toolbar's bottom edge, above the window's, on its way
     /// to its place (see `bottom.rs`).
-    slide: crate::bottom::Slide,
+    slide: crate::bottom::Tween,
     _observe: Subscription,
 }
 
@@ -261,7 +265,7 @@ impl BrowserWindow {
         Self {
             browser,
             overlay: crate::subsurface::wanted().then(Overlay::new),
-            slide: crate::bottom::Slide::new(FLOATING_BOTTOM),
+            slide: crate::bottom::Tween::new(FLOATING_BOTTOM),
             _observe: observe,
         }
     }
@@ -358,22 +362,22 @@ impl Render for BrowserWindow {
         } else {
             let window_width = window.viewport_size().width / px(1.);
             let side = px((window_width - toolbar_width(window_width, true)) / 2.);
-            // Where its bottom edge heads: its place; out of sight, shadow
-            // and all, while hidden; above what the page keeps under it.
-            let to = match bottom {
-                Bottom::Hide if browser.read(cx).hiding.hidden() => -(height + SHADOW_REACH),
+            // Where its bottom edge heads, and how it moves there: out of
+            // sight, shadow and all, while hidden, leaving and coming back
+            // as a window closes and opens; above what the page keeps under
+            // it, as a window moves; else its place.
+            let (to, motion) = match bottom {
+                Bottom::Hide if browser.read(cx).hiding.hidden() => (-(height + SHADOW_REACH), motion::CLOSE),
+                Bottom::Hide => (FLOATING_BOTTOM, motion::OPEN),
                 Bottom::Dodge => {
                     let lift = page.as_ref().map_or(0., |page| page.read(cx).lift()) / scale;
-                    if lift > 0. {
-                        FLOATING_BOTTOM.max(lift + TOOLBAR_PADDING)
-                    } else {
-                        FLOATING_BOTTOM
-                    }
+                    let to = if lift > 0. { FLOATING_BOTTOM.max(lift + TOOLBAR_PADDING) } else { FLOATING_BOTTOM };
+                    (to, motion::RESIZE)
                 }
-                _ => FLOATING_BOTTOM,
+                _ => (FLOATING_BOTTOM, motion::RESIZE),
             };
             let now = Instant::now();
-            let at = self.slide.at(to, now, cx.reduce_motion());
+            let at = self.slide.at(to, motion, now, cx.reduce_motion());
             if self.slide.moving(now) {
                 window.request_animation_frame();
             }
@@ -565,6 +569,11 @@ pub struct Browser {
     /// counted, and whether the toolbar was last drawn small.
     toolbar_hovered: bool,
     hover_count: u64,
+    /// Its way between small and full, from when it was first drawn
+    /// floating; its width while small, which follows the site's as tabs'
+    /// widths do; and whether it was last drawn less than full.
+    morph: Option<crate::bottom::Morph>,
+    small_width: Option<crate::bottom::Tween>,
     small: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -656,6 +665,8 @@ impl Browser {
             hiding_url: String::new(),
             toolbar_hovered: false,
             hover_count: 0,
+            morph: None,
+            small_width: None,
             small: false,
             _subscriptions: subscriptions,
         };
@@ -1844,10 +1855,11 @@ impl Browser {
         }
     }
 
-    /// The floating toolbar while it's small until used: the active tab's
-    /// icon and site, centered where the toolbar floats. Pointing at it
-    /// brings the full toolbar; a click focuses the smart search field.
-    fn render_small(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    /// What the floating toolbar shows while it's small until used, and how
+    /// wide that makes it: the active tab's icon and site, centered.
+    /// Pointing at it brings the full toolbar; a click focuses the smart
+    /// search field.
+    fn render_small(&self, look: &Look, window: &Window, cx: &App) -> (Div, f32) {
         let site = self.active_view().map_or_else(
             || "New Tab".to_string(),
             |view| {
@@ -1861,33 +1873,32 @@ impl Browser {
         );
         let icon = if self.tabs.is_empty() { TabIcon::None } else { self.tab_icon(self.active, cx) };
         let height = toolbar_height(true);
-        div()
+        let text_size = toolbar::text_size(look);
+        let run = TextRun {
+            len: site.len(),
+            font: font(look.font_family.clone()),
+            color: look.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text_width = (window.text_system().shape_line(site.clone().into(), text_size, &[run], None).width
+            / px(1.))
+            .ceil()
+            .min(SMALL_SITE_WIDTH);
+        let (start, end) = (height / 2. - toolbar::TAB_ICON / 2., height / 2.);
+        let width = start + toolbar::TAB_ICON + toolbar::PILL_PADDING + text_width + end;
+        let content = div()
             .flex()
+            .items_center()
             .justify_center()
-            .size_full()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .h_full()
-                    .gap(px(toolbar::PILL_PADDING))
-                    .pl(px(height / 2. - toolbar::TAB_ICON / 2.))
-                    .pr(px(height / 2.))
-                    .rounded(px(height / 2.))
-                    .bg(look.bar)
-                    .shadow(toolbar::elevation_5())
-                    .font_family(look.font_family.clone())
-                    .text_size(toolbar::text_size(look))
-                    .text_color(look.text)
-                    .child(icon.render(&TitleColor::plain(look.text)))
-                    .child(site)
-                    .occlude()
-                    .id("floating-toolbar")
-                    .on_hover(cx.listener(Self::hover_toolbar))
-                    .on_click(cx.listener(|this, _, window, cx| this.focus_address(window, cx))),
-            )
-            .into_any_element()
+            .gap(px(toolbar::PILL_PADDING))
+            .font_family(look.font_family.clone())
+            .text_size(text_size)
+            .text_color(look.text)
+            .child(icon.render(&TitleColor::plain(look.text)))
+            .child(div().flex_none().w(px(text_width)).truncate().child(site));
+        (content, width)
     }
 
     /// The pointer came over the floating toolbar, or left it. Small until
@@ -2670,14 +2681,11 @@ impl Render for Browser {
         // Over the page, it may float; below it, it spans the window as at
         // the top.
         let floats = at_bottom && bottom.floats();
-        // Small until used: until pointed at, or its field focused.
-        self.small = floats
-            && bottom == Bottom::Small
-            && !self.toolbar_hovered
-            && !self.address_focused(window, cx);
-        if self.small {
-            return self.render_small(&look, cx);
-        }
+        // Small until used: full while pointed at, or its field focused.
+        let full = !(floats && bottom == Bottom::Small)
+            || self.toolbar_hovered
+            || self.address_focused(window, cx);
+        self.small = false;
         let shown = Shown::read();
         let (left, right) = (shown.left(), shown.right());
         // Inactive tabs share what the active tab leaves of the middle pill.
@@ -2907,29 +2915,75 @@ impl Render for Browser {
                         }),
                     )),
             );
-        match floating {
-            // Centered in the room it has, fully rounded: its pills, as far
-            // in from its edges on all sides, follow its curve. Lifted off
-            // the page by its shadow; the page beside it takes the pointer.
-            Some(width) => div()
-                .flex()
-                .justify_center()
-                .size_full()
-                .child(
-                    row
-                        .flex_none()
-                        .w(px(width))
-                        .h_full()
-                        .rounded(px(toolbar_height(true) / 2.))
-                        .shadow(toolbar::elevation_5())
-                        .occlude()
-                        // As the small toolbar's, so hovering carries over.
-                        .id("floating-toolbar")
-                        .on_hover(cx.listener(Self::hover_toolbar)),
-                )
-                .into_any_element(),
-            None => row.size_full().into_any_element(),
+        let Some(width) = floating else {
+            return row.size_full().into_any_element();
+        };
+        // Centered in the room it has, fully rounded: its pills, as far in
+        // from its edges on all sides, follow its curve. Lifted off the
+        // page by its shadow; the page beside it takes the pointer. Small
+        // until used, it morphs between the site and the full toolbar (see
+        // `bottom::Morph`).
+        let shape = self
+            .morph
+            .get_or_insert_with(|| crate::bottom::Morph::new(full))
+            .at(full, now, cx.reduce_motion());
+        self.small = shape.width < 1.;
+        let height = toolbar_height(true);
+        // The site, only measured where it may show.
+        let (small, small_width) = if bottom == Bottom::Small || shape.width < 1. {
+            let (small, small_width) = self.render_small(&look, window, cx);
+            let small_width = self
+                .small_width
+                .get_or_insert_with(|| crate::bottom::Tween::new(small_width))
+                .at(small_width, motion::RESIZE, now, cx.reduce_motion());
+            (Some(small), small_width)
+        } else {
+            (None, width)
+        };
+        if self.morph.as_ref().is_some_and(|morph| morph.moving(now))
+            || self.small_width.as_ref().is_some_and(|width| width.moving(now))
+        {
+            window.request_animation_frame();
         }
+        let shown_width = small_width + (width - small_width) * shape.width;
+        div()
+            .flex()
+            .justify_center()
+            .size_full()
+            .child(
+                div()
+                    .id("floating-toolbar")
+                    .relative()
+                    .flex_none()
+                    .w(px(shown_width))
+                    .h_full()
+                    .rounded(px(height / 2.))
+                    .bg(look.bar)
+                    .shadow(toolbar::elevation_5())
+                    .when(shape.width < 1., |this| this.overflow_hidden())
+                    .occlude()
+                    .on_hover(cx.listener(Self::hover_toolbar))
+                    // The full toolbar, centered; drawn while narrower too,
+                    // unseen, so its field keeps focus.
+                    .when(full || shape.full > 0., |this| {
+                        this.child(
+                            row.absolute()
+                                .top_0()
+                                .left(px((shown_width - width) / 2.))
+                                .w(px(width))
+                                .h_full()
+                                .rounded(px(height / 2.))
+                                .opacity(shape.full),
+                        )
+                    })
+                    .when_some(small.filter(|_| shape.small > 0.), |this, small| {
+                        this.child(small.absolute().inset_0().opacity(shape.small))
+                    })
+                    .when(!full, |this| {
+                        this.on_click(cx.listener(|this, _, window, cx| this.focus_address(window, cx)))
+                    }),
+            )
+            .into_any_element()
     }
 }
 

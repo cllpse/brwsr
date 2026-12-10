@@ -6,10 +6,12 @@
 //!
 //! | here | Hyprland leaf | frames | curve |
 //! |---|---|---|---|
-//! | [`RESIZE`]: tabs trading widths | `windows` | 16 | easeOutQuint |
-//! | [`OPEN`]: a new tab growing in | `windowsIn` | 17 | easeOutQuint |
-//! | [`CLOSE`]: a closed tab shrinking away | `windowsOut` | 10 | linear |
-//! | [`FADE`]: hover controls fading | `fadeSwitch` (and the plugins' fades) | 10 | default |
+//! | [`RESIZE`]: tabs trading widths; the floating toolbar rising out of the page's way, and turning small or full | `windows` | 16 | easeOutQuint |
+//! | [`OPEN`]: a new tab growing in; a hidden toolbar coming back | `windowsIn` | 17 | easeOutQuint |
+//! | [`CLOSE`]: a closed tab shrinking away; the toolbar hiding while reading | `windowsOut` | 10 | linear |
+//! | [`FADE`]: hover controls fading; the small toolbar's site and full toolbar crossfading | `fadeSwitch` (and the plugins' fades) | 10 | default |
+//!
+//! The toolbar's moves are in `bottom.rs`.
 
 use std::time::Duration;
 

@@ -18,11 +18,15 @@
 //!   finds what the page keeps at its bottom under the toolbar and reports
 //!   how far up it reaches, through the console as `audio.rs`'s does. The
 //!   toolbar rises above it.
-//! - Small until used is drawn by the toolbar itself (`Browser::render`).
+//! - Small until used: the toolbar shows just the site until pointed at or
+//!   its field is focused (`Browser::render`), and [`Morph`]s between the
+//!   two.
 //!
-//! [`Slide`] moves the toolbar between its places.
+//! The toolbar moves as the desktop's windows do ([`Tween`], `motion.rs`):
+//! it rises out of the way as a window moves, and comes back into sight and
+//! leaves it as a window opens and closes.
 
-use crate::motion;
+use crate::motion::{self, Motion};
 use std::time::Instant;
 
 /// What the reader did in the page, for a toolbar hidden while reading.
@@ -113,24 +117,28 @@ impl Hiding {
     }
 }
 
-/// A place the toolbar heads for, moving as tabs trade widths
-/// ([`motion::RESIZE`]).
-pub struct Slide {
+/// A value heading for where it's told, along a [`Motion`]: a place, a
+/// width, an opacity. Told somewhere else on the way, it sets off from
+/// where it is.
+pub struct Tween {
     from: f32,
     to: f32,
+    motion: Motion,
     started: Option<Instant>,
 }
 
-impl Slide {
+impl Tween {
     pub fn new(at: f32) -> Self {
-        Self { from: at, to: at, started: None }
+        Self { from: at, to: at, motion: motion::RESIZE, started: None }
     }
 
-    /// Heads for `to`, from where it is now. Returns where that is.
-    pub fn at(&mut self, to: f32, now: Instant, reduce_motion: bool) -> f32 {
+    /// Heads for `to` along `motion`, unless already headed there. Returns
+    /// where it is.
+    pub fn at(&mut self, to: f32, motion: Motion, now: Instant, reduce_motion: bool) -> f32 {
         if to != self.to {
             self.from = self.value(now);
             self.to = to;
+            self.motion = motion;
             self.started = (!reduce_motion).then_some(now);
         }
         self.value(now)
@@ -138,16 +146,72 @@ impl Slide {
 
     /// Still on its way: draw again next frame.
     pub fn moving(&self, now: Instant) -> bool {
-        self.started.is_some_and(|started| !motion::RESIZE.done(now - started))
+        self.started.is_some_and(|started| !self.motion.done(now - started))
     }
 
-    fn value(&self, now: Instant) -> f32 {
+    pub fn value(&self, now: Instant) -> f32 {
         match self.started {
-            Some(started) if !motion::RESIZE.done(now - started) => {
-                self.from + (self.to - self.from) * motion::RESIZE.at(now - started)
+            Some(started) if !self.motion.done(now - started) => {
+                self.from + (self.to - self.from) * self.motion.at(now - started)
             }
             _ => self.to,
         }
+    }
+}
+
+/// How far the floating toolbar is along from small to full (`width`, 0 to
+/// 1), and the opacity of what each shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub width: f32,
+    pub small: f32,
+    pub full: f32,
+}
+
+/// The floating toolbar turning small or full (small until used). Its width
+/// changes as a window resizes ([`motion::RESIZE`]), and what it shows
+/// crossfades as hover controls do ([`motion::FADE`]), one after the other,
+/// so the full toolbar only shows at its full width: its pills follow its
+/// rounded ends there, and would stick out past them while it's narrower.
+/// Growing, the site fades out as the toolbar widens, then the full
+/// toolbar fades in. Shrinking, it fades out, then the toolbar narrows as
+/// the site fades in.
+pub struct Morph {
+    width: Tween,
+    small: Tween,
+    full: Tween,
+}
+
+impl Morph {
+    pub fn new(full: bool) -> Self {
+        let full = if full { 1. } else { 0. };
+        Self { width: Tween::new(full), small: Tween::new(1. - full), full: Tween::new(full) }
+    }
+
+    /// Heads for full or small. Returns where it is.
+    pub fn at(&mut self, full: bool, now: Instant, reduce_motion: bool) -> Shape {
+        if full {
+            self.width.at(1., motion::RESIZE, now, reduce_motion);
+            self.small.at(0., motion::FADE, now, reduce_motion);
+            let wide = self.width.value(now) >= 1.;
+            self.full.at(if wide { 1. } else { 0. }, motion::FADE, now, reduce_motion);
+        } else {
+            self.full.at(0., motion::FADE, now, reduce_motion);
+            if self.full.value(now) <= 0. {
+                self.width.at(0., motion::RESIZE, now, reduce_motion);
+                self.small.at(1., motion::FADE, now, reduce_motion);
+            }
+        }
+        Shape {
+            width: self.width.value(now),
+            small: self.small.value(now),
+            full: self.full.value(now),
+        }
+    }
+
+    /// On its way: draw again next frame.
+    pub fn moving(&self, now: Instant) -> bool {
+        self.width.moving(now) || self.small.moving(now) || self.full.moving(now)
     }
 }
 
@@ -327,24 +391,67 @@ mod tests {
     }
 
     #[test]
-    fn slides_to_where_it_heads() {
+    fn tweens_to_where_it_heads() {
         let start = Instant::now();
-        let mut slide = Slide::new(48.);
-        assert_eq!(slide.at(48., start, false), 48.);
-        assert!(!slide.moving(start));
-        assert_eq!(slide.at(-100., start, false), 48.);
-        let midway = slide.at(-100., start + Duration::from_millis(30), false);
-        assert!(midway < 48. && midway > -100.);
-        assert!(slide.moving(start + Duration::from_millis(30)));
-        assert_eq!(slide.at(-100., start + Duration::from_secs(1), false), -100.);
-        assert!(!slide.moving(start + Duration::from_secs(1)));
+        let ms = |n| start + Duration::from_millis(n);
+        let mut tween = Tween::new(48.);
+        assert_eq!(tween.at(48., motion::RESIZE, start, false), 48.);
+        assert!(!tween.moving(start));
+        assert_eq!(tween.at(-100., motion::CLOSE, start, false), 48.);
+        // Linear: halfway at half its 10 frames.
+        let midway = tween.at(-100., motion::CLOSE, ms(30), false);
+        assert!((midway + 26.).abs() < 2., "{midway}");
+        assert!(tween.moving(ms(30)));
+        assert_eq!(tween.at(-100., motion::CLOSE, ms(61), false), -100.);
+        assert!(!tween.moving(ms(61)));
         // Turning back starts from where it is.
-        let later = start + Duration::from_secs(2);
-        slide.at(48., later, false);
-        let turned = slide.at(0., later + Duration::from_millis(30), false);
+        tween.at(48., motion::OPEN, ms(1000), false);
+        let turned = tween.at(0., motion::RESIZE, ms(1030), false);
         assert!(turned > -100. && turned < 48.);
         // With reduced motion, it's there at once.
-        assert_eq!(slide.at(200., later, true), 200.);
+        assert_eq!(tween.at(200., motion::OPEN, ms(1030), true), 200.);
+    }
+
+    #[test]
+    fn morphs_one_step_after_the_other() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut morph = Morph::new(false);
+        let small = Shape { width: 0., small: 1., full: 0. };
+        assert_eq!(morph.at(false, start, false), small);
+        // Growing: wider, the site fading out, the toolbar not yet in.
+        assert_eq!(morph.at(true, start, false), small);
+        let growing = morph.at(true, ms(50), false);
+        assert!(growing.width > 0. && growing.width < 1. && growing.small < 1. && growing.full == 0.);
+        // Full width at 97 ms; then the toolbar fades in.
+        let wide = morph.at(true, ms(98), false);
+        assert_eq!((wide.width, wide.small, wide.full), (1., 0., 0.));
+        assert!(morph.moving(ms(98)));
+        let fading_in = morph.at(true, ms(128), false);
+        assert!(fading_in.full > 0. && fading_in.full < 1.);
+        assert_eq!(morph.at(true, ms(160), false), Shape { width: 1., small: 0., full: 1. });
+        assert!(!morph.moving(ms(160)));
+        // Shrinking: the toolbar fades out at full width first.
+        let fading_out = morph.at(false, ms(1000), false);
+        assert_eq!(fading_out.width, 1.);
+        let fading_out = morph.at(false, ms(1030), false);
+        assert!(fading_out.full < 1. && fading_out.width == 1.);
+        let faded = morph.at(false, ms(1061), false);
+        assert_eq!((faded.width, faded.full), (1., 0.));
+        let narrowing = morph.at(false, ms(1100), false);
+        assert!(narrowing.width < 1. && narrowing.small > 0.);
+        assert_eq!(morph.at(false, ms(1200), false), small);
+        // Back to full halfway down: it widens from where it is.
+        morph.at(true, ms(2000), false);
+        morph.at(false, ms(2100), false);
+        morph.at(false, ms(2161), false);
+        let half = morph.at(false, ms(2180), false).width;
+        let back = morph.at(true, ms(2180), false);
+        assert_eq!(back.width, half);
+        assert!(morph.at(true, ms(2200), false).width > half);
+        // With reduced motion, at once.
+        assert_eq!(morph.at(false, ms(3000), true).full, 0.);
+        assert_eq!(morph.at(false, ms(3000), true), small);
     }
 
     #[test]
