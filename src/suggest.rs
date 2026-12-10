@@ -25,6 +25,7 @@ use crate::{library::Visited, pages};
 use std::{
     collections::{HashMap, hash_map::Entry},
     ops::Range,
+    sync::OnceLock,
 };
 use url::Url;
 
@@ -578,11 +579,40 @@ pub fn to_com_url(text: &str) -> String {
     to_url(text)
 }
 
-/// A search for `text`.
+/// A search for `text`, in the language pages are told. Google answers in
+/// the language of the country it places the address in, whatever the browser
+/// says, and translates results into it: Danish to a browser that says en-US,
+/// from Denmark, signed out (tested 2026-12-10). `hl` overrides that.
 pub fn search_url(text: &str) -> String {
     let mut url = Url::parse(SEARCH_URL).expect("valid search URL");
-    url.query_pairs_mut().append_pair("q", text);
+    url.query_pairs_mut().append_pair("q", text).append_pair("hl", language());
     url.into()
+}
+
+/// The language Chromium tells pages (`navigator.language`, `Accept-Language`),
+/// as a BCP 47 tag such as `en-US`: on Linux it reads it from the environment
+/// as GLib does, the first set of `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and
+/// `LANG`, and falls back to en-US, for C too. Chromium may narrow the region
+/// to a locale it has (en_DK is en-US to it); Google takes either.
+pub fn language() -> &'static str {
+    static LANGUAGE: OnceLock<String> = OnceLock::new();
+    LANGUAGE.get_or_init(|| language_in(|name| std::env::var(name).ok()))
+}
+
+fn language_in(var: impl Fn(&str) -> Option<String>) -> String {
+    let value = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(&var)
+        .find(|value| !value.is_empty())
+        .unwrap_or_default();
+    // LANGUAGE is a list (`da:en`), the others one locale (`en_US.UTF-8`,
+    // `ca_ES@valencia`).
+    let locale = value.split(':').find(|locale| !locale.is_empty()).unwrap_or_default();
+    let locale = locale.split(['.', '@']).next().unwrap_or_default();
+    match locale {
+        "" | "C" | "POSIX" => "en-US".into(),
+        locale => locale.replace('_', "-"),
+    }
 }
 
 /// The terms of a Google search's result page.
@@ -652,7 +682,7 @@ mod tests {
         assert_eq!(to_url("localhost:3000"), "http://localhost:3000/");
         assert_eq!(
             to_url("rust & gpui"),
-            "https://www.google.com/search?q=rust+%26+gpui"
+            format!("https://www.google.com/search?q=rust+%26+gpui&hl={}", language())
         );
         assert_eq!(to_com_url("github"), "https://www.github.com/");
         assert_eq!(to_com_url("example.org"), "https://example.org/");
@@ -661,6 +691,21 @@ mod tests {
             Some("rust gpui")
         );
         assert_eq!(search_terms("https://example.com/search?q=x"), None);
+    }
+
+    #[test]
+    fn reads_the_language_as_chromium_does() {
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            language_in(|name| vars.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string()))
+        };
+        assert_eq!(env(&[("LANG", "en_US.UTF-8")]), "en-US");
+        assert_eq!(env(&[("LANG", "en_US.UTF-8"), ("LC_MESSAGES", "da_DK.UTF-8")]), "da-DK");
+        assert_eq!(env(&[("LANG", "da_DK.UTF-8"), ("LANGUAGE", ":pt_BR:en")]), "pt-BR");
+        assert_eq!(env(&[("LANG", "ca_ES@valencia")]), "ca-ES");
+        assert_eq!(env(&[("LC_ALL", "C"), ("LANG", "de_DE.UTF-8")]), "en-US");
+        assert_eq!(env(&[("LANGUAGE", ""), ("LANG", "de_DE.UTF-8")]), "de-DE");
+        assert_eq!(env(&[("LANG", "C.UTF-8")]), "en-US");
+        assert_eq!(env(&[]), "en-US");
     }
 
     #[test]
