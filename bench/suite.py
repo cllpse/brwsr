@@ -32,6 +32,10 @@ The browsers:
                    (target/bundle-release), like brwsr otherwise
   brwsr-noadblock  the same with BRWSR_NO_ADBLOCK, for real sites
   brwsr-ext        as shipped: with Proton Pass, for real sites
+  brwsr-floating, brwsr-dev-floating
+                   brwsr and brwsr-dev with the toolbar displayed on top of
+                   the page, at the bottom, always shown (the others have the
+                   default settings: the toolbar above the page)
   chrome           Google Chrome with the user's chrome-flags.conf (native
                    Wayland), minus its --load-extension (Omarchy's bundled
                    extensions), and pages at 1.5 device pixels per CSS pixel
@@ -96,15 +100,27 @@ SITES = [
 VIDEOS = ["vp9-2160p60.webm"]
 
 
+# The settings of the -floating configs: the toolbar on top of the page, at
+# the bottom, always shown.
+FLOATING = {"toolbar_at_bottom": True, "on_top": True, "show": "always"}
+
+
 def config(name):
     if name.startswith("brwsr"):
+        # The profile is shared: its settings are the config's at each launch.
+        settings = f"{PROFILES}/brwsr/data/brwsr/settings.json"
+        os.makedirs(os.path.dirname(settings), exist_ok=True)
+        if name.endswith("-floating"):
+            json.dump(FLOATING, open(settings, "w"))
+        elif os.path.exists(settings):
+            os.remove(settings)
         env = {"XDG_DATA_HOME": f"{PROFILES}/brwsr/data", "XDG_CACHE_HOME": f"{PROFILES}/brwsr/cache",
                "BRWSR_CEF_SWITCHES": f"--remote-debugging-port={CDP_PORT}"}
         if name != "brwsr-ext":
             env["BRWSR_NO_EXTENSIONS"] = "1"
         if name == "brwsr-noadblock":
             env["BRWSR_NO_ADBLOCK"] = "1"
-        return [BRWSR_DEV if name == "brwsr-dev" else BRWSR], env
+        return [BRWSR_DEV if name.startswith("brwsr-dev") else BRWSR], env
     flags = [l.strip() for l in open(os.path.expanduser("~/.config/chrome-flags.conf"))
              if l.strip() and not l.startswith("#") and not l.startswith("--load-extension")]
     return ["/opt/google/chrome/google-chrome", *flags, f"--user-data-dir={PROFILES}/chrome", "--no-first-run",
