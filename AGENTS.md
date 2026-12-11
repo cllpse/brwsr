@@ -6,12 +6,12 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 
 - `./run.sh [--start-fullscreen] [url or search]...` builds a release build and runs it from `target/bundle-release`, beside links to the CEF runtime. `PROFILE=debug ./run.sh` builds a debug build.
 - One brwsr runs per profile: a second launch on the same profile hands its URLs to the running one (`cef_app::ProcessHandler`) and exits. So `./run.sh` while the installed brwsr is running only opens a tab there; quit it first, or give the dev build a throwaway profile (below).
-- `./run.sh` and `./package.sh` first run `./cef.sh`, which downloads CEF 158 (about 170 MB, 570 MB unpacked) into `.cef/` (`CEF_PATH` in `.cargo/config.toml`), outside `target/` so `cargo clean` keeps it. It's CEF built from source with the proprietary codecs (H.264, AAC, HEVC), released by [cllpse/brwsr-cef](https://github.com/cllpse/brwsr-cef): the official builds leave them out. `cef.sh` pins the version and the archive's SHA-256. A plain `cargo build` without `.cef/` downloads the official CEF instead, which plays none of them; `./cef.sh` replaces it.
+- `./run.sh` and `./package.sh` first run `./cef.sh`, which downloads CEF 158 (about 170 MB, 570 MB unpacked) into `.cef/` (`CEF_PATH` in `.cargo/config.toml`), outside `target/` so `cargo clean` keeps it. It's CEF built from source with the proprietary codecs (H.264, AAC, HEVC), which the official builds leave out, and with the Wayland embedding pages are drawn through (`src/embed.rs`): the `embedded` variant that [cllpse/brwsr-cef](https://github.com/cllpse/brwsr-cef)'s `wayland-embed` branch builds. `cef.sh` pins the release's tag and the archive's SHA-256. A plain `cargo build` without `.cef/` downloads the official CEF instead, which plays none of those codecs and can't embed a page, so browsers fail to open; `./cef.sh` replaces it.
 - The tests link libcef.so and find it in `target/bundle-release`, where `./run.sh` puts it: `LD_LIBRARY_PATH=target/bundle-release cargo test --release`. They and `cargo clippy --release --all-targets` are clean; keep them so. One ad block test needs the network and is ignored by default (add `adblock -- --ignored --nocapture`).
 - The profile is `~/.local/share/brwsr`: CEF's data, `history.json`, `bookmarks.json`, `downloads.json` and `settings.json`, and the sites' favicons in `favicons/`. For a throwaway one, set `XDG_DATA_HOME`; downloads go to `XDG_DOWNLOAD_DIR` in `$XDG_CONFIG_HOME/user-dirs.dirs` (link `fontconfig` into a throwaway `XDG_CONFIG_HOME` to keep the font).
 - The tree isn't formatted with `cargo fmt` as a whole: match the style around a change, and use rustfmt on new files.
 - A dev build can run out of sight on a special workspace, started by Hyprland with rules of its own (`hl.dsp.exec_cmd(cmd, { workspace = "special:<name> silent", no_initial_focus = true, no_focus = true })`, which match only that process, not the installed brwsr's window), and be driven through `--remote-debugging-port`. Such a window isn't drawn, and Chromium is told its pages are hidden: no `requestAnimationFrame`, `IntersectionObserver` or `ResizeObserver` callbacks, and a video in a tab that was never shown doesn't start. Test what needs those in a window on screen, or a page script alone in headless Chromium.
-- Tested only on Omarchy (Hyprland), an AMD Radeon 780M (RADV) and a 4K 165 Hz display. `dmabuf.rs` resolves CEF's implicit buffer layout with amdgpu's tiling info; other GPUs are untested.
+- Tested only on Omarchy (Hyprland), an AMD Radeon 780M (RADV) and a 4K 165 Hz display; other GPUs and compositors are untested.
 
 ## Code map
 
@@ -19,14 +19,13 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 |---|---|
 | `src/main.rs` | Entry point: CEF's subprocesses, start-up, the GPUI app, shutdown. Lists the environment switches. |
 | `src/cef_app.rs` | CEF settings and Chromium switches (ANGLE on EGL, overlay scrollbars, ...), CEF's own UI thread, `on_ui_thread` / `post_to_ui_thread`, shutdown. |
-| `src/client.rs` | One browser's CEF handlers, the `State` GPUI keeps from what they report, the inbox (`start_inbox`), `create_browser`, the pages' light or dark preference (`set_color_scheme`). |
-| `src/webview.rs` | A browser as a GPUI view: input, size, frames, frame rate, hidden tabs, page fullscreen, corner reads. |
+| `src/client.rs` | One browser's CEF handlers (file dialogs among them), the `State` GPUI keeps from what they report, the inbox (`start_inbox`), `create_browser`, the pages' light or dark preference (`set_color_scheme`). |
+| `src/webview.rs` | A browser as a GPUI view: where its page is placed, focus, hidden tabs, frame rate, page fullscreen, and the pointer's input over the page that the window acts on. |
+| `src/embed.rs` | Pages drawn by Chromium into subsurfaces of the window: CEF's Wayland embedding, bounds, frame rate (`Pacing`), popups, and the pointer's input over pages forwarded to GPUI (`forward_pointer`). |
 | `src/browser.rs` | The window: toolbar layout, tabs, the Smart Search field, actions and key bindings. |
-| `src/subsurface.rs` | Shows frames in a Wayland subsurface, and the floating toolbar in one above it (`Overlay`); collects `wp_presentation` feedback; holds the window's idle inhibitor (`KeepAwake`). |
-| `src/dmabuf.rs` | Imports CEF's dmabufs into GPUI's Vulkan device, without copies; exports the overlay's buffers. |
-| `src/frame_rate.rs` | The windowless frame rate: the display's, or 30 fps while frames change little. |
-| `src/vsync.rs` | Re-phases Chromium's frame timer against the display's vblanks. |
-| `src/corners.rs` | The page's pixels under Hyprland's corner rounding, and their read-back. |
+| `src/subsurface.rs` | What GPUI draws over the page (the floating toolbar, menus, suggestions), in subsurfaces above it (`Overlay`); the window's idle inhibitor (`KeepAwake`). |
+| `src/dmabuf.rs` | Exports the overlays' buffers from GPUI's Vulkan device as dmabufs, for the compositor. |
+| `src/frame_rate.rs` | The pages' frame rate: the display's, or 30 fps while frames change little. |
 | `src/tab_widths.rs`, `src/motion.rs`, `src/fades.rs` | Tab widths and their animation, Hyprland's animation timings, hover fades. |
 | `src/toolbar.rs`, `src/theme.rs`, `src/menu.rs` | Toolbar pieces and icons (`assets/icons`), colors and font from the Omarchy theme, the context menu. |
 | `src/suggest.rs` | Smart Search suggestions and inline completion. |
@@ -41,20 +40,20 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/extensions.rs`, `src/extensions/tabs.js` | Proton Pass from the Chrome Web Store, and the shim that opens its tabs as ours. |
 | `src/audio.rs` | Which tabs are audible, through a script in each frame. |
 | `src/video.rs` | Which tabs play a video that keeps the display awake, through a script in each frame, for the window's idle inhibitor. |
-| `src/clipboard.rs` | Text between Chromium's X11 clipboard and the desktop's, on a thread with its own X11 connection. |
-| `src/keys.rs` | GPUI key and mouse events to CEF's. |
-| `src/perf.rs` | The performance log (`BRWSR_PERF_LOG`): frames, latencies, GPUI's thread, and each kind of process's CPU, GPU and memory, sampled on a thread of its own. |
-| `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to draw external textures, report when something covers them, and copy part of each frame out (for the overlay); `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
-| `cef.sh` | CEF with the proprietary codecs, from cllpse/brwsr-cef's releases, into `.cef/`. |
+| `src/perf.rs` | The performance log (`BRWSR_PERF_LOG`): frames drawn, input, GPUI's thread, and each kind of process's CPU, GPU and memory, sampled on a thread of its own. |
+| `patches/gpui-pre-linux` | GPUI's Linux platform, patched to use the data-control protocol for the clipboard, so Chromium's `wl_data_device` is the window's only one (see the Clipboard part of `docs/how-it-works.md`). `patches/gpui-pre-linux.diff` is the change. |
+| `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to copy part of each frame out (for the overlays); also to draw external textures and report when something covers them, which only the off-screen path used. `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
+| `cef.sh` | CEF with the proprietary codecs and the Wayland embedding, from cllpse/brwsr-cef's releases, into `.cef/`. |
 | `packaging/`, `package.sh` | The release: `.desktop` entry, `install.sh`, license notices. |
 | `bench/` | The benchmarks (see below). |
+| `src/old.*.rs`, `src/OLD.md`, `docs/old.how-it-works.md`, `bench/old.*.py` | The off-screen path, removed in 0.15, kept for reference and not built: `src/OLD.md` says what each file was. |
 
 ## Threads
 
 - GPUI's main thread owns the window, the views and each browser's `State` (`client.rs`).
-- CEF runs its own UI thread (`multi_threaded_message_loop`). Handlers run there and never touch `State`: they send closures to the inbox, which GPUI's thread applies in order before `webview::flush_all` lets the views react. Only the view's size and scale and the newest frame are shared directly (`Shared`, behind mutexes), because CEF asks for them and waits.
+- CEF runs its own UI thread (`multi_threaded_message_loop`). Handlers run there and never touch `State`: they send closures to the inbox, which GPUI's thread applies in order before `webview::flush_all` lets the views react. Only whether the page may have focus, and its frame rate (`embed::Pacing`), are shared directly (`Shared`), because CEF's handlers read them, or set them as frames come.
 - GPUI's thread calls CEF's browser, host and frame methods directly; CEF posts them to its thread. Creating a browser has to happen on CEF's thread (`cef_app::on_ui_thread`). GPUI's thread may wait on CEF's, never the reverse, so nothing deadlocks.
-- A frame comes across as a duplicate of its dmabuf's fd (`dmabuf::PaintedBuffer`). Only a tab's newest frame waits, so a busy GPUI thread skips to the latest.
+- Chromium shares GPUI's Wayland connection and commits its pages' frames itself, on its own threads. The pointer's input over a page reaches Chromium from the compositor; a thread of embed.rs's own (`brwsr-pointer`, with its own event queue on GPUI's connection) passes it to GPUI too, as GPUI events.
 - The library, settings and downloads sit behind mutexes: the `brwsr://` pages read and change them on CEF's IO thread, the download handler on CEF's UI thread, and GPUI's thread reads them as it draws. A change the toolbar shows calls `toolbar::changed`, which redraws the windows (`refresh_windows` redraws cached views too). Take the settings lock before the downloads lock where both are needed (`Shown::read` in `browser.rs`), and the library's before the favicons' (`Library::prune_favicons`).
 
 ## Environment switches
@@ -65,19 +64,16 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `BRWSR_NO_EXTENSIONS=1` | Don't install or load Proton Pass. |
 | `BRWSR_NO_SANDBOX=1` | Chromium's sandbox off, where user namespaces aren't available. |
 | `BRWSR_CEF_SWITCHES="a b=c"` | Extra Chromium switches; the benchmarks pass `--remote-debugging-port` this way. |
-| `BRWSR_CPU_FRAMES=1` | Frames through `on_paint`, as CPU pixels, instead of dmabufs. |
-| `BRWSR_NO_SUBSURFACE=1` | GPUI draws every frame instead of the subsurface showing it. |
-| `BRWSR_COPY_FRAMES=1` | Copy each frame into a texture of our own instead of drawing Chromium's buffer. |
 | `BRWSR_PERF_LOG=1` | Write a performance log to `~/.local/state/brwsr/perf/<time>.jsonl`; a value with a `/` names the file. |
 
 ## Measuring
 
-- `bench/suite.py` compares brwsr with Google Chrome, scenario by scenario, in about 3 minutes: startup, scrolling, WebGL, 4K video, audio in a background tab, 40 tabs and 20 real sites. `speedometer` and `motionmark` run when named. `--rounds N` repeats; `--only brwsr,brwsr-dev,chrome` picks the browsers. `brwsr` is the installed copy, `brwsr-dev` this tree's build (`target/bundle-release`, as `./run.sh` leaves it). Results go to `bench/out/suite-<time>.json`; `--report <file>` prints one again. The file's docstring defines each measurement. New figures go in `docs/benchmarks.md`, and the README's short table takes its rows from there.
+- `bench/suite.py` compares brwsr with Google Chrome, scenario by scenario, in about 3 minutes: startup, scrolling, WebGL, 4K video, audio in a background tab, 40 tabs and 20 real sites. `speedometer` and `motionmark` run when named. `--rounds N` repeats; `--only brwsr,brwsr-dev,chrome` picks the browsers. `brwsr` is the installed copy, and `brwsr-dev` this tree's build (`target/bundle-release`, as `./run.sh` leaves it). Results go to `bench/out/suite-<time>.json`; `--report <file>` prints one again. The file's docstring defines each measurement. New figures go in `docs/benchmarks.md`, and the README's short table takes its rows from there.
 - Run `bench/media.sh` once first, for the test videos and audio. `--warmup` fills the browsers' profiles (caches, ad block lists).
 - `bench/probe.py` runs one browser on a page that idles, scrolls and idles again, and splits CPU, GPU time and memory by process.
 - The suite runs each browser alone on Hyprland workspace 7 and switches the screen there. Power and GPU figures are the whole machine's, so close anything busy (a playing video skews them). Don't close browsers you didn't start.
-- `BRWSR_PERF_LOG=1` logs everyday browsing: a sample a second while anything happens (every 10 s while idle), with frames painted, shown and dropped, input-to-screen and paint-to-screen latencies, GPUI's thread by part, each kind of process's CPU, GPU engines and memory, Hyprland's, and the machine's GPU busy share and power; and events for page loads, stalls of GPUI's thread (50 ms or more) and the first frame. It names sites by host only. Logging takes about 1 ms of CPU a second, on its own thread. `bench/perf.py [log...]` summarizes the newest log, or the ones named, by state (scrolling, other input, loading, playing sound, animating, idle), by the toolbar's place (`--toolbar` keeps one) and by site; its docstring defines each field. A hidden window shows no frames, so frame and latency figures need the window on screen.
-- Frame timing: with `WAYLAND_DEBUG=1`, a browser logs each surface commit and each `wp_presentation_feedback` event with timestamps, which gives commit-to-screen and input-to-screen times for both brwsr and Chrome. Two diagnostics removed for the 0.4.0 release are in commit `b94f8ce`, to bring back for such work: `BRWSR_PRESENT_LOG` (each page frame's commit and presentation time) and `BRWSR_PROFILE` (`src/profile.rs`: where GPUI's thread spends its time).
+- `BRWSR_PERF_LOG=1` logs everyday browsing: a sample a second while anything happens (every 10 s while idle), with frames drawn, input, GPUI's thread by part, each kind of process's CPU, GPU engines and memory, Hyprland's, and the machine's GPU busy share and power; and events for page loads, stalls of GPUI's thread (50 ms or more) and the first window drawn. It names sites by host only. Logging takes about 1 ms of CPU a second, on its own thread. `bench/perf.py [log...]` summarizes the newest log, or the ones named, by state (scrolling, other input, loading, playing sound, animating, idle), by the toolbar's place (`--toolbar` keeps one) and by site; its docstring defines each field. A hidden window's pages draw no frames, so frame figures need the window on screen. Chromium commits its frames itself, so when they reach the screen isn't logged: use `WAYLAND_DEBUG=1` (below). Logs from before 0.15 have frame timing and latencies, which `bench/old.perf.py` reads.
+- Frame timing: with `WAYLAND_DEBUG=1`, a browser logs each surface commit and each `wp_presentation_feedback` event with timestamps, which gives commit-to-screen and input-to-screen times for both brwsr and Chrome. `BRWSR_PROFILE` (`src/profile.rs`: where GPUI's thread spends its time), removed for the 0.4.0 release, is in commit `b94f8ce`, to bring back for such work.
 
 ## Releasing
 
@@ -88,13 +84,13 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 
 ## Upgrading CEF
 
-1. Run brwsr-cef's *Build CEF* workflow for the new version (its `cef_version` input, or the file `CEF_VERSION`). It chains 5-hour jobs: 158.0.6 took 7½ hours from nothing, and the objects it caches for 90 days make a point release faster. It publishes a release tagged with the version.
+1. On brwsr-cef's `wayland-embed` branch, check its patches (`patches/`) still apply to the new version, then run its *Build CEF* workflow there (its `cef_version` input, or the file `CEF_VERSION`). It chains 5-hour jobs: 158.0.6 took 7½ hours from nothing, and the objects it caches for 90 days make a point release faster. It publishes a release tagged with the version and the variant (`-embedded`).
 2. In `cef.sh`, set `version` to the release's tag and `sha256` to its `.tar.bz2`'s (the `.sha256` beside it).
 3. Update the `cef` crate in `Cargo.toml` to the same CEF version, and the README's mentions of it.
 
 ## Decisions
 
-- The 30 fps mode (`frame_rate.rs`) stays, though it costs MotionMark most of its score (295 against 1260 without it). Off screen, Chromium redraws the whole page for every frame, so a small animation (Wikipedia's pulsing dot) kept the GPU 20% busy at 165 Hz, 3 W. MotionMark lowers its load as the frame rate drops, which shrinks its changes further, so its Multiply and Suits tests end at almost nothing; Speedometer is the same either way. Small animations run at 30 fps until there's input. Don't change it without asking.
+- The 30 fps mode (`frame_rate.rs`) stays, though it costs MotionMark most of its score (295 against 1260 without it). Off screen, as brwsr drew pages before 0.15, Chromium redrew the whole page for every frame, so a small animation (Wikipedia's pulsing dot) kept the GPU 20% busy at 165 Hz, 3 W. MotionMark lowers its load as the frame rate drops, which shrinks its changes further, so its Multiply and Suits tests end at almost nothing; Speedometer is the same either way. Small animations run at 30 fps until there's input. Don't change it without asking.
 - Downloads save without a dialog, and a page may download several files without input between (Chromium would ask; the permission handler in `client.rs` allows it). brwsr has no prompts to ask with.
 - The settings button can't be hidden: it's the way back to the settings.
 

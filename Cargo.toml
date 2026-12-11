@@ -8,13 +8,14 @@ repository = "https://github.com/cllpse/brwsr"
 publish = false
 
 [dependencies]
-# Chromium (off-screen rendering). `accelerated_osr` brings the wgpu/ash
-# types used to import its GPU frames.
-cef = { version = "158", features = ["accelerated_osr"] }
-gpui-kit = "0.12"
+# Chromium, embedded in the window (src/embed.rs).
+cef = "158"
+# Wayland only: without its default `x11` feature, GPUI has no X11 backend.
+gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre", "component", "assets", "web-threads"] }
 # Patched below; used directly for `gpui_wgpu::external_texture`.
 gpui-pre-wgpu = "=0.3.15"
-# Same version wgpu-hal 30 uses; for importing CEF's dmabufs (src/dmabuf.rs).
+# Same version wgpu-hal 30 uses; for exporting the overlays' buffers as
+# dmabufs (src/dmabuf.rs).
 ash = "0.38"
 # Ad and tracker blocking (src/adblock.rs). Without `single-thread` (on by
 # default), the engine can be shared: CEF checks requests on its IO thread.
@@ -35,22 +36,27 @@ toml = "1"
 # (src/extensions.rs); CEF's build uses it already.
 ureq = "3"
 url = "2"
-# A Wayland subsurface for the page, on GPUI's own Wayland connection
-# (src/subsurface.rs). Same versions and backend (libwayland) as GPUI's.
+# Subsurfaces over the page, the idle inhibitor and the pointer over pages,
+# on GPUI's own Wayland connection (src/subsurface.rs, src/embed.rs). Same
+# versions and backend (libwayland) as GPUI's.
 raw-window-handle = "0.6"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 # Installs extensions from the Chrome Web Store (src/extensions.rs).
 base64 = "0.22"
-# Carries text between Chromium's X11 clipboard and the desktop's
-# (src/clipboard.rs). GPUI's X11 backend builds it already.
-x11rb = { version = "0.13", features = ["xfixes"] }
 sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # GPUI's Linux renderer can't draw external GPU textures, or say when
 # something is drawn over one. This copy adds both;
 # patches/gpui-pre-wgpu.diff shows the change.
+#
+# GPUI's Wayland clipboard takes a wl_data_device of its own, and Hyprland
+# sends the clipboard only to a client's first one: pages never saw what
+# other apps copied, nor files dropped on them. This copy uses data-control
+# where the compositor has it, which leaves the wl_data_device to Chromium;
+# patches/gpui-pre-linux.diff shows the change.
 [patch.crates-io]
 gpui-pre-wgpu = { path = "patches/gpui-pre-wgpu" }
+gpui-pre-linux = { path = "patches/gpui-pre-linux" }

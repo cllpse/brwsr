@@ -8,6 +8,9 @@ $XDG_STATE_HOME). Several files are summarized together. --host keeps only
 the seconds when that site was in front; --toolbar only those with the
 toolbar placed so (as in the context). --json prints the summary as JSON.
 
+Logs from before 0.15, when pages were drawn off screen, have frame timing
+and latency figures this doesn't read: bench/old.perf.py does.
+
 The report splits the time by what the browser was doing, from each
 sample's input and context: scrolling, other input, loading, playing sound,
 animating (frames without input), and idle (none of these). The costs that
@@ -17,8 +20,8 @@ that wasn't idle.
 
 A log is JSON lines. Events: `start` (version, CEF, environment, and
 process_age_ms: how long the process had run when the log started),
-`first_draw`, `first_frame`, `load` (tab, host, ms from the tab's loading
-state turning on to off), `stall` (in: queue, inbox, flush or render; ms:
+`first_draw`, `load` (tab, host, ms from the tab's loading
+state turning on to off), `stall` (in: inbox, flush or render; ms:
 a stretch of GPUI's thread that long), `toolbar` (place: the toolbar's
 place as the window first drew it so, as in the context), `end`.
 
@@ -26,7 +29,7 @@ A `sample` covers `dt` seconds (1, or 10 while idle). CPU is in % of one
 core everywhere.
   context     tabs, how many load or play sound, the tab in front (host,
               frame rate given to Chromium, loading, audible, window_hidden),
-              the display's refresh rate, the toolbar's place (toolbar: top
+              the toolbar's place (toolbar: top
               or below, spanning the window; displayed on top of the page,
               top-over, top-hide or top-small at the top, over, hide or
               small at the bottom; up to 0.12 also tell and dodge, at the
@@ -34,26 +37,13 @@ core everywhere.
               (toolbar_away: hidden, risen or small)
   input       events by kind: scroll, key (presses), click (presses), move,
               other (releases)
-  frames      painted: frames Chromium painted, all tabs; superseded: of
-              those, replaced by a newer one before GPUI's thread took them;
-              full: painted with the whole page changed (or unknown);
-              changed: the mean share of the page a frame changed;
-              imported: buffers imported anew (Chromium's pool changed);
-              committed: frames handed to the page's subsurface; gpui:
-              frames GPUI drew itself (the page covered, or no subsurface);
-              presented / discarded: the compositor's feedback, shown or
-              dropped for a newer frame; zero_copy: shown without
-              compositing (direct scanout); scroll_intervals: frames shown
-              within 200 ms of a scroll input, by refreshes since the
-              previous one: 1, 2, 3, 4 to 8; by_tab: paints per tab
-  rate        frame rate changes (frame_rate.rs) and realignments (vsync.rs)
-  latency_ms  histograms (counts over the start line's latency_buckets_ms,
-              with n, mean, p50, p95, max): queue (paint to GPUI's thread
-              taking it), paint_to_commit, commit_to_present, and
-              scroll/key/click_to_present (input handled to the first frame
-              committed after it on screen, if within 1 s)
+  frames      painted: frames Chromium drew, all tabs, as CEF's patch
+              reports them (Chromium commits them to the compositor itself,
+              so when they were shown isn't logged); full: with the whole
+              page changed; changed: the mean share of the page a frame
+              changed; by_tab: frames per tab
   main        GPUI's thread: cpu, and its parts by wall time: inbox
-              (applying CEF's changes; includes import and commit), flush
+              (applying CEF's changes), flush
               (views reacting), render (building elements); draws: window
               frames drawn
   processes   by kind (main, gpu, renderer, utility:*, zygote): n, cpu,
@@ -107,40 +97,6 @@ def state(sample):
     return "idle"
 
 
-class Histogram:
-    def __init__(self, edges):
-        self.edges = edges
-        self.counts = [0] * (len(edges) + 1)
-        self.max = 0.0
-        self.sum = 0.0
-
-    def add(self, h):
-        for i, n in enumerate(h["h"]):
-            self.counts[i] += n
-        self.max = max(self.max, h["max"])
-        self.sum += h["mean"] * h["n"]
-
-    @property
-    def n(self):
-        return sum(self.counts)
-
-    def percentile(self, share):
-        rank = max(1, -(-share * self.n // 1))
-        seen = 0
-        for i, n in enumerate(self.counts):
-            seen += n
-            if seen >= rank:
-                return min(self.edges[i], self.max) if i < len(self.edges) else self.max
-        return self.max
-
-    def summary(self):
-        n = self.n
-        if not n:
-            return None
-        return {"n": n, "mean": self.sum / n, "p50": self.percentile(0.5), "p95": self.percentile(0.95),
-                "p99": self.percentile(0.99), "max": self.max}
-
-
 def mean(pairs):
     """Time-weighted mean of (value, seconds) pairs, skipping missing values."""
     pairs = [(v, w) for v, w in pairs if v is not None]
@@ -154,7 +110,6 @@ def browser_cpu(sample):
 
 def summarize(lines, host=None, toolbar=None):
     starts = [l for l in lines if l["type"] == "start"]
-    edges = starts[0]["latency_buckets_ms"] if starts else []
     samples = [l for l in lines if l["type"] == "sample"]
     if host:
         samples = [s for s in samples if ((s["context"].get("front") or {}).get("host")) == host]
@@ -164,7 +119,7 @@ def summarize(lines, host=None, toolbar=None):
     out = {"logs": len(starts), "versions": sorted({s.get("version") for s in starts}),
            "seconds": sum(s["dt"] for s in samples), "samples": len(samples)}
     out["startup"] = {}
-    for kind in ("first_draw", "first_frame"):
+    for kind in ("first_draw",):
         times = [(e["t"], s) for e in events if e["type"] == kind for s in starts[:1]]
         if starts:
             firsts = [e["t"] * 1000 + (starts[0].get("process_age_ms") or 0) for e in events if e["type"] == kind]
@@ -191,7 +146,6 @@ def summarize(lines, host=None, toolbar=None):
             "gpu_busy": w(lambda s: s["system"].get("gpu_busy")),
             "power_w": w(lambda s: s["system"].get("power_w")),
             "painted_per_s": sum(s["frames"]["painted"] for s in group) / secs,
-            "presented_per_s": sum(s["frames"]["presented"] for s in group) / secs,
             "draws_per_s": sum(s["main"]["draws"] for s in group) / secs,
         }
     out["states"] = states
@@ -206,8 +160,6 @@ def summarize(lines, host=None, toolbar=None):
         busy = [s for s in group if state(s) != "idle"]
         secs, busy_secs = sum(s["dt"] for s in group), sum(s["dt"] for s in busy)
         w = lambda f: mean((f(s), s["dt"]) for s in busy)
-        frames = lambda key: sum(s["frames"][key] for s in busy)
-        shown = frames("gpui") + frames("committed")
         toolbars[place] = {
             "seconds": secs,
             "active_seconds": busy_secs,
@@ -216,38 +168,23 @@ def summarize(lines, host=None, toolbar=None):
             "gpu_busy": w(lambda s: s["system"].get("gpu_busy")),
             "power_w": w(lambda s: s["system"].get("power_w")),
             "draws_per_s": sum(s["main"]["draws"] for s in busy) / busy_secs if busy_secs else None,
-            "gpui_pct": 100 * frames("gpui") / shown if shown else None,
+            "painted_per_s": sum(s["frames"]["painted"] for s in busy) / busy_secs if busy_secs else None,
         }
     out["toolbars"] = toolbars
 
     active = [s for s in samples if state(s) != "idle"]
     total = lambda key: sum(s["frames"][key] for s in samples)
-    painted, presented = total("painted"), total("presented")
-    intervals = [sum(s["frames"]["scroll_intervals"][i] for s in samples) for i in range(4)]
+    painted = total("painted")
     out["frames"] = {
         "painted": painted,
-        "superseded_pct": 100 * total("superseded") / painted if painted else None,
         "full_pct": 100 * total("full") / painted if painted else None,
         "changed_share": (sum(s["frames"]["changed"] * s["frames"]["painted"] for s in samples) / painted
                           if painted else None),
-        "imported": total("imported"),
-        "committed": total("committed"),
-        "gpui": total("gpui"),
-        "presented": presented,
-        "discarded_pct": 100 * total("discarded") / (presented + total("discarded")) if presented else None,
-        "zero_copy_pct": 100 * total("zero_copy") / presented if presented else None,
-        "scroll_intervals": intervals,
-        "scroll_smooth_pct": 100 * intervals[0] / sum(intervals) if sum(intervals) else None,
     }
-    hist = collections.defaultdict(lambda: Histogram(edges))
-    for s in samples:
-        for name, h in s.get("latency_ms", {}).items():
-            hist[name].add(h)
-    out["latency_ms"] = {name: h.summary() for name, h in hist.items()}
 
     def main_parts(group):
         w = lambda f: mean((f(s), s["dt"]) for s in group)
-        parts = {k: w(lambda s, k=k: s["main"][k]) for k in ("cpu", "inbox", "import", "commit", "flush", "render")}
+        parts = {k: w(lambda s, k=k: s["main"][k]) for k in ("cpu", "inbox", "flush", "render")}
         if parts["cpu"] is not None:
             parts["other"] = parts["cpu"] - parts["inbox"] - parts["flush"] - parts["render"]
         return parts
@@ -291,17 +228,12 @@ def summarize(lines, host=None, toolbar=None):
     out["sites"] = {}
     for name, group in sorted(sites.items(), key=lambda kv: -sum(s["dt"] for s in kv[1])):
         secs = sum(s["dt"] for s in group)
-        scroll = Histogram(edges)
-        for s in group:
-            if "scroll_to_present" in s.get("latency_ms", {}):
-                scroll.add(s["latency_ms"]["scroll_to_present"])
         out["sites"][name] = {
             "seconds": secs,
             "active_seconds": sum(s["dt"] for s in group if state(s) != "idle"),
             "browser_cpu": mean((browser_cpu(s), s["dt"]) for s in group),
             "power_w": mean((s["system"].get("power_w"), s["dt"]) for s in group),
             "painted_per_s": sum(s["frames"]["painted"] for s in group) / secs,
-            "scroll_to_present_p95": scroll.percentile(0.95) if scroll.n else None,
         }
 
     loads = collections.defaultdict(list)
@@ -318,15 +250,13 @@ def summarize(lines, host=None, toolbar=None):
     }
 
     fronted = [(s["context"]["front"], s["dt"]) for s in samples if s["context"].get("front")]
-    # The display's rate is known once a frame has been shown.
-    hz = [s["context"].get("refresh_hz") for s in samples if s["context"].get("refresh_hz")]
-    full = max(hz) if hz else None
+    # The display's rate: the highest given to a page.
+    rates = [f["rate"] for f, _ in fronted if f.get("rate")]
+    full = max(rates) if rates else None
     out["rate"] = {
         "low_rate_pct": (100 * sum(dt for f, dt in fronted if full and f["rate"] < full - 1) /
                          sum(dt for _, dt in fronted)) if fronted and full else None,
-        "changes_per_min": 60 * sum(s["rate"]["changes"] for s in samples) / out["seconds"] if samples else None,
-        "realigns_per_min": 60 * sum(s["rate"]["realigns"] for s in samples) / out["seconds"] if samples else None,
-        "refresh_hz": full,
+        "full_rate": full,
     }
     return out
 
@@ -356,44 +286,29 @@ def report(o):
     print("\nBy state (CPU in % of one core, GPU busy %, power W)")
     rows = [[n, fmt(s["seconds"], 0), fmt(s["browser_cpu"]), fmt(s["main_thread_cpu"]), fmt(s["hyprland_cpu"]),
              fmt(s["browser_gpu"]), fmt(s["hyprland_gpu"]), fmt(s["gpu_busy"], 0), fmt(s["power_w"]),
-             fmt(s["painted_per_s"], 0), fmt(s["presented_per_s"], 0), fmt(s["draws_per_s"], 0)]
+             fmt(s["painted_per_s"], 0), fmt(s["draws_per_s"], 0)]
             for n, s in o["states"].items()]
     table(rows, ["state", "s", "cpu", "gpui thr", "hypr cpu", "gpu", "hypr gpu", "busy", "W",
-                 "painted/s", "shown/s", "draws/s"])
+                 "painted/s", "draws/s"])
 
     if o.get("toolbars"):
         print("\nBy toolbar (time not idle: CPU in % of one core, GPU busy %, power W; "
-              "away: hidden, risen or small; gpui: page frames GPUI drew)")
+              "away: hidden, risen or small)")
         rows = [[p, fmt(t["seconds"], 0), fmt(t["active_seconds"], 0), fmt(t["away_pct"], 0),
                  fmt(t["browser_cpu"]), fmt(t["gpu_busy"], 0), fmt(t["power_w"]), fmt(t["draws_per_s"], 0),
-                 fmt(t["gpui_pct"])]
+                 fmt(t["painted_per_s"], 0)]
                 for p, t in o["toolbars"].items()]
-        table(rows, ["toolbar", "s", "active s", "away %", "cpu", "busy", "W", "draws/s", "gpui %"])
+        table(rows, ["toolbar", "s", "active s", "away %", "cpu", "busy", "W", "draws/s", "painted/s"])
 
     f = o["frames"]
-    print(f"\nFrames: {f['painted']} painted ({fmt(f['superseded_pct'])}% superseded before GPUI took them, "
-          f"{fmt(f['full_pct'])}% whole-page, {fmt(f['changed_share'] and 100 * f['changed_share'])}% of the page "
-          f"changed on average), {f['imported']} buffers imported")
-    print(f"  {f['committed']} to the subsurface, {f['gpui']} drawn by GPUI; {f['presented']} shown, "
-          f"{fmt(f['discarded_pct'])}% dropped by the compositor, {fmt(f['zero_copy_pct'])}% scanned out directly")
-    if sum(f["scroll_intervals"]):
-        i = f["scroll_intervals"]
-        print(f"  scrolling: {fmt(f['scroll_smooth_pct'])}% of frames one refresh apart "
-              f"(1: {i[0]}, 2: {i[1]}, 3: {i[2]}, 4-8: {i[3]})")
-
-    if o["latency_ms"]:
-        print("\nLatency (ms; percentiles are bucket edges)")
-        order = ["queue", "paint_to_commit", "commit_to_present", "scroll_to_present", "key_to_present",
-                 "click_to_present"]
-        rows = [[n, h["n"], fmt(h["mean"], 2), fmt(h["p50"], 2), fmt(h["p95"], 2), fmt(h["p99"], 2),
-                 fmt(h["max"], 2)] for n in order if (h := o["latency_ms"].get(n))]
-        table(rows, ["", "n", "mean", "p50", "p95", "p99", "max"])
+    print(f"\nFrames: {f['painted']} painted ({fmt(f['full_pct'])}% whole-page, "
+          f"{fmt(f['changed_share'] and 100 * f['changed_share'])}% of the page changed on average)")
 
     for when in ("active", "idle"):
         m = o["main_thread"][when]
         if m:
             print(f"\nGPUI's thread, {when}: {fmt(m['cpu'])}% = inbox {fmt(m['inbox'], 2)} "
-                  f"(import {fmt(m['import'], 2)}, commit {fmt(m['commit'], 2)}) + flush {fmt(m['flush'], 2)} "
+                  f"+ flush {fmt(m['flush'], 2)} "
                   f"+ render {fmt(m['render'], 2)} + other (GPUI's layout, paint, present) {fmt(m.get('other'), 2)}")
 
     for when in ("active", "idle"):
@@ -414,9 +329,9 @@ def report(o):
     if o["sites"]:
         print("\nSites in front")
         rows = [[h, fmt(s["seconds"], 0), fmt(s["active_seconds"], 0), fmt(s["browser_cpu"]), fmt(s["power_w"]),
-                 fmt(s["painted_per_s"], 0), fmt(s["scroll_to_present_p95"], 1)]
+                 fmt(s["painted_per_s"], 0)]
                 for h, s in list(o["sites"].items())[:15]]
-        table(rows, ["host", "s", "active s", "cpu", "W", "painted/s", "scroll p95 ms"])
+        table(rows, ["host", "s", "active s", "cpu", "W", "painted/s"])
 
     if o["loads"]:
         print("\nPage loads")
@@ -432,10 +347,8 @@ def report(o):
             print(f"  {e['ms']:.0f} ms in {e['in']} at {e['t']:.1f} s")
 
     r = o["rate"]
-    low = (f"the tab in front below the display's {r['refresh_hz']:.0f} Hz {fmt(r['low_rate_pct'])}% of the time"
-           if r["refresh_hz"] else "the display's rate unknown (no frame shown)")
-    print(f"\nFrame rate: {low}; {fmt(r['changes_per_min'])} rate changes and "
-          f"{fmt(r['realigns_per_min'])} realignments a minute")
+    if r["full_rate"]:
+        print(f"\nFrame rate: the tab in front below {r['full_rate']} fps {fmt(r['low_rate_pct'])}% of the time")
 
 
 def main():

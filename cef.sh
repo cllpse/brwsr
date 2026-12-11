@@ -1,28 +1,34 @@
 #!/usr/bin/env bash
 # Puts the CEF runtime brwsr builds against and ships in .cef (CEF_PATH in
 # .cargo/config.toml): CEF's minimal distribution built from source with the
-# proprietary codecs (H.264, AAC, HEVC), from cllpse/brwsr-cef's releases.
-# The official builds leave those codecs out, so Google Photos, Twitch and
-# most MP4 video on the web don't play in them. run.sh and package.sh call
+# proprietary codecs (H.264, AAC, HEVC) and the Wayland embedding pages are
+# drawn through (src/embed.rs), from cllpse/brwsr-cef's releases of its
+# "embedded" variant (branch wayland-embed). The official builds leave those
+# codecs out, so Google Photos, Twitch and most MP4 video on the web don't
+# play in them, and can't embed a page. run.sh and package.sh call
 # this first; it does nothing while .cef holds this archive. A plain
 # `cargo build` in a tree without .cef downloads the official CEF instead.
 #
-# A new CEF version: run brwsr-cef's Build CEF workflow for it, then set the
-# version and the SHA-256 of its release's .tar.bz2 below.
+# A new CEF version: run brwsr-cef's Build CEF workflow for it on its
+# wayland-embed branch, then set the version and the SHA-256 of its
+# release's .tar.bz2 below (see AGENTS.md).
 set -euo pipefail
 cd "$(dirname "$0")"
 version=158.0.6+g23f1736+chromium-158.0.8127.89
-sha256=8483b850eaff60fd81f89e14c5bcde764187652ae1e83c9374ec1fee0a9897f0
+# The variant's release has a tag of its own, and an archive of the same
+# name as the plain codec build's.
+tag=$version-embedded
+sha256=848dbc76d4db6453159449d8ba66fb2f698ec874b357b0ce005ac639c76dda08
 
 # The official archive has the same name, so the hash tells them apart.
 grep -qs "\"sha256\": \"$sha256\"" .cef/archive.json && exit 0
 
 name=cef_binary_${version}_linux64_minimal
-url=https://github.com/cllpse/brwsr-cef/releases/download/${version//+/%2B}/$name.tar.bz2
+url=https://github.com/cllpse/brwsr-cef/releases/download/${tag//+/%2B}/$name.tar.bz2
 new=.cef.new
 rm -rf "$new" .cef.old
 mkdir -p "$new"
-echo "Downloading CEF $version with the proprietary codecs"
+echo "Downloading CEF $tag with the proprietary codecs and Wayland embedding"
 curl -fL --retry 3 --progress-bar -o "$new/$name.tar.bz2" "$url"
 echo "$sha256  $new/$name.tar.bz2" | sha256sum -c --quiet
 # Fresh modification times, so cargo sees .cef change and rebuilds CEF's

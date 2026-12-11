@@ -22,6 +22,9 @@
 //!   Clipboard API) sees what was last pasted or copied in brwsr.
 //!
 //! Only text: images and files stay where they were copied.
+//!
+//! Only off screen (`BRWSR_OFF_SCREEN=1`): embedded pages run Chromium on
+//! Wayland, which shares the desktop's clipboard itself (see embed.rs).
 
 use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::{App, AsyncApp, ClipboardItem};
@@ -64,8 +67,12 @@ struct Offer {
     done: sync_mpsc::SyncSender<()>,
 }
 
-/// Starts the thread. Without X11 (no `DISPLAY`) there's nothing to bridge.
+/// Starts the thread. Without X11 (no `DISPLAY`), or with Chromium on
+/// Wayland, there's nothing to bridge.
 pub fn init(cx: &mut App) {
+    if crate::embed::on() {
+        return;
+    }
     let Ok(atoms) = X11::connect() else { return };
     let Ok((wake, woken)) = UnixStream::pair() else {
         return;

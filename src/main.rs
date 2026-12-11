@@ -1,19 +1,14 @@
 //! A simple browser: GPUI + GPUI Kit for the window and toolbar, Chromium
-//! (CEF, off-screen rendering) for the pages. Runs natively on Wayland.
+//! (CEF) for the pages, which it draws into the window itself (see
+//! embed.rs). Runs natively on Wayland.
 //!
 //! Usage: `./run.sh [--start-fullscreen] [url or search]...` (see `USAGE`)
 //!
-//!   BRWSR_CPU_FRAMES=1      take frames through the CPU instead of as GPU
-//!                             textures (slower; for comparison/debugging)
 //!   BRWSR_NO_SANDBOX=1      turn Chromium's sandbox off
 //!   BRWSR_NO_ADBLOCK=1      don't block ads and trackers (see adblock.rs)
 //!   BRWSR_NO_EXTENSIONS=1   don't install or load extensions (see
 //!                             extensions.rs)
 //!   BRWSR_CEF_SWITCHES=".." extra Chromium switches
-//!   BRWSR_COPY_FRAMES=1     copy each GPU frame instead of drawing
-//!                             Chromium's buffer directly (see dmabuf.rs)
-//!   BRWSR_NO_SUBSURFACE=1   draw pages through GPUI instead of handing
-//!                             frames to the compositor (see subsurface.rs)
 //!   BRWSR_PERF_LOG=1        write a performance log (see perf.rs)
 
 mod adblock;
@@ -21,16 +16,14 @@ mod audio;
 mod browser;
 mod cef_app;
 mod client;
-mod clipboard;
-mod corners;
 mod dmabuf;
 mod downloads;
+mod embed;
 mod extensions;
 mod fades;
 mod favicons;
 mod floating;
 mod frame_rate;
-mod keys;
 mod library;
 mod menu;
 mod motion;
@@ -44,7 +37,6 @@ mod theme;
 mod toolbar;
 mod top;
 mod video;
-mod vsync;
 mod webview;
 
 use gpui_kit::*;
@@ -71,18 +63,8 @@ fn main() {
     if let Some(code) = cef_app::execute_subprocess(&args) {
         std::process::exit(code);
     }
-    cef_app::initialize(&args);
-    // After CEF's start, which ends a launch that hands its URLs to a
-    // running brwsr.
-    perf::init();
-    adblock::start();
-    extensions::start();
-    // Favicons of sites gone from history and bookmarks, as of last time.
-    std::thread::spawn(|| {
-        let keep = library::lock().hosts();
-        favicons::lock().prune(&keep);
-    });
-    corners::init();
+    // Embedded pages need GPUI's Wayland connection, which only its window
+    // gives: CEF starts as the window opens, before its first tabs.
 
     gpui_kit::application()
         .with_assets(toolbar::Assets)
@@ -95,7 +77,6 @@ fn main() {
                 .with_idle_timeout(std::time::Duration::from_secs(10));
             gpui_kit::component::Theme::sync_base(cx);
             theme::init(cx);
-            clipboard::init(cx);
             browser::init(cx);
             client::start_inbox(webview::flush_all, cx);
             cx.on_window_closed(|cx, _| {
@@ -103,7 +84,10 @@ fn main() {
                     // The performance log ends with the browsing: what
                     // follows is shutting down.
                     perf::finish();
+                    embed::stop_pointer();
                     webview::close_all(cx);
+                    cef_app::shutdown();
+                    subsurface::quitting();
                     cx.quit();
                 }
             })
@@ -119,13 +103,18 @@ fn main() {
                         WindowBounds::Windowed(bounds)
                     }),
                     app_id: Some(APP_ID.into()),
-                    // Transparent where GPUI draws nothing: under the page
-                    // while its subsurface shows it (see subsurface.rs).
+                    // Transparent where GPUI draws nothing: under the page,
+                    // which Chromium draws in a subsurface (see embed.rs).
                     window_background: WindowBackgroundAppearance::Transparent,
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| browser::BrowserWindow::new(window, cx)),
+                |window, cx| {
+                    let surfaces = embed::surfaces_of(window).expect("brwsr needs a Wayland window");
+                    start_cef(&args, surfaces);
+                    embed::forward_pointer(window, cx);
+                    cx.new(|cx| browser::BrowserWindow::new(window, cx))
+                },
             )
             .expect("failed to open the browser window");
             // GPUI Kit paints the theme's background over the whole window,
@@ -152,6 +141,19 @@ fn main() {
                 .detach();
             }
         });
+}
 
-    cef_app::shutdown();
+/// Starts CEF, and what needs it.
+fn start_cef(args: &cef::args::Args, surfaces: embed::Surfaces) {
+    cef_app::initialize(args, surfaces);
+    // After CEF's start, which ends a launch that hands its URLs to a
+    // running brwsr.
+    perf::init();
+    adblock::start();
+    extensions::start();
+    // Favicons of sites gone from history and bookmarks, as of last time.
+    std::thread::spawn(|| {
+        let keep = library::lock().hosts();
+        favicons::lock().prune(&keep);
+    });
 }

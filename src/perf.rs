@@ -5,15 +5,13 @@
 //!
 //! Each line is a JSON object. Once a second, or every 10 s while nothing
 //! happens (no input, frames or redraws), a `sample` says what that time
-//! cost and how frames fared:
-//! - frames: how many Chromium painted and how much of each changed, how
-//!   many were dropped for a newer one before GPUI's thread took them or
-//!   before the compositor showed them, and how long each step took, from
-//!   Chromium's paint to the subsurface's commit and on to the screen, and
-//!   from input to the next frame on screen;
+//! cost:
+//! - frames: how many each page drew and how much of each changed, as
+//!   CEF's patch reports them (see embed.rs). Chromium commits them to the
+//!   compositor itself, so when they reached the screen isn't known here;
+//! - input to the pages, by kind;
 //! - GPUI's thread: its CPU time, and the parts that went to applying CEF's
-//!   changes, importing and committing frames, the views reacting, and
-//!   building the window's elements;
+//!   changes, the views reacting, and building the window's elements;
 //! - each kind of process (main, gpu, renderer, ...): CPU, memory, GPU time
 //!   and GPU memory; the main process's busiest threads (every 5 s);
 //!   Hyprland's CPU and GPU time; the whole machine's CPU, GPU busy share
@@ -21,8 +19,8 @@
 //! - what the browser was doing: its tabs, the site in front and its frame
 //!   rate.
 //!
-//! Events come between: `start` and `end`, the first window drawn and the
-//! first page frame shown, each page load with its time, and stalls (a
+//! Events come between: `start` and `end`, the first window drawn, each
+//! page load with its time, and stalls (a
 //! stretch of 50 ms or more on GPUI's thread). The log names sites by host
 //! only, never a page's address.
 //!
@@ -31,7 +29,6 @@
 //! waits on the disk; it took 0.9 ms of CPU a second here, sampling every
 //! second. With the log off, a probe costs an atomic load.
 
-use crate::subsurface::monotonic_ns;
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -63,37 +60,18 @@ const SETTLED: Duration = Duration::from_secs(10);
 /// A stretch of GPUI's thread's work this long is logged as a stall: about
 /// 8 frames at 165 Hz.
 const STALL: Duration = Duration::from_millis(50);
-/// Input that no frame on screen follows within this is taken to have
-/// changed nothing, rather than to have taken this long.
-const INPUT_TIMEOUT_NS: u64 = 1_000_000_000;
-/// Frames presented within this of a scroll input count towards scrolling
-/// smoothness: Chromium animates a wheel step for about 150 ms.
-const SCROLLING_NS: u64 = 200_000_000;
-
-/// Upper edges of the latency histograms' buckets, in ms; one more bucket
-/// holds the rest. Finer around a 165 Hz refresh (6 ms) and its multiples.
-const BUCKETS_MS: [f64; 24] = [
-    0.25, 0.5, 1., 1.5, 2., 3., 4., 5., 6., 7., 8., 10., 12., 14., 16., 20., 25., 33., 50., 75.,
-    100., 250., 500., 1000.,
-];
-
-/// Parts of GPUI's thread's work that are timed. `Import` and `Commit`
-/// happen within `Inbox`.
+/// Parts of GPUI's thread's work that are timed.
 #[derive(Clone, Copy)]
 pub enum Section {
     /// Applying a batch of CEF's handlers' changes (`client::start_inbox`).
     Inbox,
-    /// Making a frame drawable: importing its buffer, or finding it imported.
-    Import,
-    /// Handing a frame to the page's subsurface.
-    Commit,
     /// The views reacting to a batch (`webview::flush_all`).
     Flush,
     /// Building the window's elements (the views' `render`).
     Render,
 }
 
-const SECTIONS: [&str; 5] = ["inbox", "import", "commit", "flush", "render"];
+const SECTIONS: [&str; 3] = ["inbox", "flush", "render"];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Input {
@@ -106,19 +84,6 @@ pub enum Input {
 }
 
 const INPUTS: [&str; 5] = ["scroll", "key", "click", "move", "other"];
-
-/// The first kinds of input (scroll, key, click) are timed to the next frame
-/// on screen.
-const TIMED_INPUTS: usize = 3;
-
-const LATENCIES: [&str; 6] = [
-    "queue",
-    "paint_to_commit",
-    "commit_to_present",
-    "scroll_to_present",
-    "key_to_present",
-    "click_to_present",
-];
 
 static PERF: OnceLock<Perf> = OnceLock::new();
 
@@ -240,10 +205,6 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.
 }
 
-fn ns_ms(ns: u64) -> f64 {
-    ns as f64 / 1e6
-}
-
 /// Rounded to `places` decimals, so the log stays readable.
 fn round(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
@@ -273,78 +234,20 @@ impl Drop for Timer {
     }
 }
 
-/// CEF's thread: tab `tab` painted a frame that changed `share` of the page
-/// (1 when unknown). `superseded`: it took the place of one GPUI's thread
-/// hadn't taken yet.
-pub fn painted(tab: usize, share: f64, superseded: bool) {
+/// CEF's thread: tab `tab` drew a frame that changed `share` of the page.
+pub fn painted(tab: usize, share: f64) {
     with(|stats| {
         let now = &mut stats.now;
         now.painted += 1;
-        now.superseded += superseded as u32;
         now.full += (share >= 0.999) as u32;
         now.changed += share;
         *now.painted_by_tab.entry(tab).or_default() += 1;
     });
 }
 
-/// GPUI's thread took a tab's newest frame, painted `queued` ago.
-pub fn taken(queued: Duration) {
-    with(|stats| {
-        stats.now.latency[0].add(ms(queued));
-        if queued >= STALL {
-            stats.event(
-                "stall",
-                json!({ "in": "queue", "ms": round(ms(queued), 1) }),
-            );
-        }
-    });
-}
-
-/// A frame came in a buffer not imported before (or no longer).
-pub fn imported() {
-    with(|stats| stats.now.imported += 1);
-}
-
-/// A frame went to the page's subsurface, painted `since` ago.
-pub fn committed(since: Duration) {
-    with(|stats| {
-        stats.now.committed += 1;
-        stats.now.latency[1].add(ms(since));
-        stats.first_frame();
-    });
-}
-
-/// GPUI drew a new frame of the page itself: the subsurface was covered,
-/// or not in use.
-pub fn gpui_frame() {
-    with(|stats| {
-        stats.now.gpui += 1;
-        stats.first_frame();
-    });
-}
-
-/// The compositor's feedback for a frame committed at `committed`
-/// (CLOCK_MONOTONIC ns): shown at a time, with the display's refresh
-/// interval and whether it was scanned out without compositing; or `None`,
-/// dropped for a newer frame.
-pub fn presented(committed: u64, shown: Option<(u64, u64, bool)>) {
-    with(|stats| stats.presented(committed, shown));
-}
-
 /// A page got input.
 pub fn input(kind: Input) {
-    with(|stats| stats.input(kind, monotonic_ns()));
-}
-
-/// A page's frame rate changed (see `frame_rate.rs`).
-pub fn rate_changed() {
-    with(|stats| stats.now.rate_changes += 1);
-}
-
-/// A page's frame timer was set again to bring it in step with the display
-/// (see `vsync.rs`).
-pub fn realigned() {
-    with(|stats| stats.now.realigns += 1);
+    with(|stats| stats.now.input[kind as usize] += 1);
 }
 
 /// The toolbar's place as the window draws (`Settings::toolbar_key`), and
@@ -397,96 +300,22 @@ pub fn tab_closed(id: usize) {
     });
 }
 
-/// A latency histogram: counts per bucket (see `BUCKETS_MS`).
-#[derive(Default, Clone)]
-struct Histogram {
-    counts: [u32; BUCKETS_MS.len() + 1],
-    sum_ms: f64,
-    max_ms: f64,
-}
-
-impl Histogram {
-    fn add(&mut self, ms: f64) {
-        let bucket = BUCKETS_MS
-            .iter()
-            .position(|&edge| ms <= edge)
-            .unwrap_or(BUCKETS_MS.len());
-        self.counts[bucket] += 1;
-        self.sum_ms += ms;
-        self.max_ms = self.max_ms.max(ms);
-    }
-
-    fn count(&self) -> u32 {
-        self.counts.iter().sum()
-    }
-
-    /// The upper edge of the bucket holding the `share`-th sample, at most
-    /// the largest sample.
-    fn percentile(&self, share: f64) -> f64 {
-        let rank = (share * self.count() as f64).ceil().max(1.) as u32;
-        let mut seen = 0;
-        for (bucket, &count) in self.counts.iter().enumerate() {
-            seen += count;
-            if seen >= rank {
-                return BUCKETS_MS
-                    .get(bucket)
-                    .map_or(self.max_ms, |&edge| edge.min(self.max_ms));
-            }
-        }
-        self.max_ms
-    }
-
-    fn json(&self) -> Value {
-        let count = self.count();
-        let used = self
-            .counts
-            .iter()
-            .rposition(|&n| n > 0)
-            .map_or(0, |last| last + 1);
-        json!({
-            "n": count,
-            "mean": round(self.sum_ms / count.max(1) as f64, 2),
-            "p50": round(self.percentile(0.5), 2),
-            "p95": round(self.percentile(0.95), 2),
-            "max": round(self.max_ms, 2),
-            "h": &self.counts[..used],
-        })
-    }
-}
-
 /// What happened since the last sample written.
 #[derive(Default)]
 struct Interval {
     input: [u32; INPUTS.len()],
     painted: u32,
-    superseded: u32,
     full: u32,
     /// The shares of the page that frames changed, summed.
     changed: f64,
     painted_by_tab: HashMap<usize, u32>,
-    imported: u32,
-    committed: u32,
-    gpui: u32,
-    presented: u32,
-    discarded: u32,
-    zero_copy: u32,
-    /// Frames presented while scrolling, by how many refreshes after the
-    /// previous one: 1, 2, 3, or 4 to 8.
-    scroll_intervals: [u32; 4],
-    rate_changes: u32,
-    realigns: u32,
     draws: u32,
     sections: [Duration; SECTIONS.len()],
-    latency: [Histogram; LATENCIES.len()],
 }
 
 impl Interval {
     fn idle(&self) -> bool {
-        self.input.iter().all(|&n| n == 0)
-            && self.painted == 0
-            && self.draws == 0
-            && self.presented == 0
-            && self.discarded == 0
+        self.input.iter().all(|&n| n == 0) && self.painted == 0 && self.draws == 0
     }
 }
 
@@ -500,14 +329,7 @@ struct Stats {
     started: Instant,
     now: Interval,
     tabs: HashMap<usize, Tab>,
-    /// When input of each timed kind came that no frame on screen has
-    /// followed yet (CLOCK_MONOTONIC ns).
-    waiting: [Option<u64>; TIMED_INPUTS],
-    last_scroll: Option<u64>,
-    last_presented: Option<u64>,
-    refresh_ns: u64,
     first_draw: bool,
-    first_frame: bool,
     /// The toolbar's place (`settings::Settings::toolbar_key`), and whether
     /// it's out of its usual place there, as the window last drew it.
     toolbar: Option<(&'static str, bool)>,
@@ -521,12 +343,7 @@ impl Stats {
             started,
             now: Interval::default(),
             tabs: HashMap::new(),
-            waiting: [None; TIMED_INPUTS],
-            last_scroll: None,
-            last_presented: None,
-            refresh_ns: 0,
             first_draw: false,
-            first_frame: false,
             toolbar: None,
             events: Vec::new(),
         }
@@ -541,57 +358,6 @@ impl Stats {
             );
         }
         self.events.push(fields);
-    }
-
-    fn presented(&mut self, committed: u64, shown: Option<(u64, u64, bool)>) {
-        let Some((at, refresh, zero_copy)) = shown else {
-            self.now.discarded += 1;
-            return;
-        };
-        self.now.presented += 1;
-        self.now.zero_copy += zero_copy as u32;
-        if refresh > 0 {
-            self.refresh_ns = refresh;
-        }
-        self.now.latency[2].add(ns_ms(at.saturating_sub(committed)));
-        let last = self.last_presented.replace(at);
-        if let Some(last) = last
-            && at > last
-            && self.refresh_ns > 0
-            && self
-                .last_scroll
-                .is_some_and(|scroll| at.saturating_sub(scroll) <= SCROLLING_NS)
-        {
-            let refreshes = ((at - last) as f64 / self.refresh_ns as f64).round() as usize;
-            // Longer gaps are pauses between scrolls.
-            if (1..=8).contains(&refreshes) {
-                self.now.scroll_intervals[refreshes.min(4) - 1] += 1;
-            }
-        }
-        // The first frame committed after an input shows its effect, if it
-        // had one.
-        for kind in 0..TIMED_INPUTS {
-            if let Some(input) = self.waiting[kind]
-                && committed >= input
-            {
-                self.waiting[kind] = None;
-                if at.saturating_sub(input) <= INPUT_TIMEOUT_NS {
-                    self.now.latency[3 + kind].add(ns_ms(at.saturating_sub(input)));
-                }
-            }
-        }
-    }
-
-    /// Input of `kind` at `now` (CLOCK_MONOTONIC ns).
-    fn input(&mut self, kind: Input, now: u64) {
-        self.now.input[kind as usize] += 1;
-        if kind == Input::Scroll {
-            self.last_scroll = Some(now);
-        }
-        let kind = kind as usize;
-        if kind < TIMED_INPUTS && self.waiting[kind].is_none() {
-            self.waiting[kind] = Some(now);
-        }
     }
 
     fn tab(&mut self, id: usize, state: TabState, now: Instant) {
@@ -614,13 +380,6 @@ impl Stats {
                 "load",
                 json!({ "tab": id, "host": host, "ms": round(ms(took), 1) }),
             );
-        }
-    }
-
-    fn first_frame(&mut self) {
-        if !self.first_frame {
-            self.first_frame = true;
-            self.event("first_frame", json!({}));
         }
     }
 
@@ -650,7 +409,6 @@ impl Stats {
             "front": front,
             "toolbar": self.toolbar.map(|(place, _)| place),
             "toolbar_away": self.toolbar.map(|(_, away)| away),
-            "refresh_hz": (self.refresh_ns > 0).then(|| round(1e9 / self.refresh_ns as f64, 1)),
         })
     }
 }
@@ -845,13 +603,6 @@ impl Sampler {
                 if !due {
                     return (events, None);
                 }
-                // Input nothing on screen followed is forgotten.
-                let now = monotonic_ns();
-                for waiting in &mut stats.waiting {
-                    if waiting.is_some_and(|at| now.saturating_sub(at) > INPUT_TIMEOUT_NS) {
-                        *waiting = None;
-                    }
-                }
                 let interval = std::mem::take(&mut stats.now);
                 let background: HashMap<usize, bool> = stats
                     .tabs
@@ -917,7 +668,6 @@ impl Sampler {
             "kernel": read("/proc/sys/kernel/osrelease").map(|text| text.trim().to_string()),
             "gpu_pci_id": gpu,
             "env": env,
-            "latency_buckets_ms": BUCKETS_MS,
         })
     }
 
@@ -1233,12 +983,6 @@ impl Sampler {
             .filter(|(_, count)| *count > 0)
             .map(|(name, count)| ((*name).into(), count.into()))
             .collect();
-        let latency: Map<String, Value> = LATENCIES
-            .iter()
-            .zip(&interval.latency)
-            .filter(|(_, histogram)| histogram.count() > 0)
-            .map(|(name, histogram)| ((*name).into(), histogram.json()))
-            .collect();
         json!({
             "type": "sample",
             "t": self.t(),
@@ -1247,20 +991,10 @@ impl Sampler {
             "input": input,
             "frames": {
                 "painted": painted,
-                "superseded": interval.superseded,
                 "full": interval.full,
                 "changed": round(interval.changed / painted.max(1) as f64, 3),
-                "imported": interval.imported,
-                "committed": interval.committed,
-                "gpui": interval.gpui,
-                "presented": interval.presented,
-                "discarded": interval.discarded,
-                "zero_copy": interval.zero_copy,
-                "scroll_intervals": interval.scroll_intervals,
                 "by_tab": by_tab,
             },
-            "rate": { "changes": interval.rate_changes, "realigns": interval.realigns },
-            "latency_ms": latency,
             "main": main,
             "processes": processes,
             "threads": threads,
@@ -1475,67 +1209,10 @@ fn system_cpu() -> Option<(u64, u64)> {
     Some((total.saturating_sub(idle), total))
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const MS: u64 = 1_000_000;
-    const REFRESH: u64 = 6_060_606;
-
-    #[test]
-    fn histograms() {
-        let mut histogram = Histogram::default();
-        for ms in [0.1, 2.5, 5.5, 5.9, 40.] {
-            histogram.add(ms);
-        }
-        assert_eq!(histogram.count(), 5);
-        // Bucket edges, never past the largest sample.
-        assert_eq!(histogram.percentile(0.5), 6.);
-        assert_eq!(histogram.percentile(0.95), 40.);
-        assert_eq!(histogram.percentile(0.), 0.25);
-        let json = histogram.json();
-        assert_eq!(json["n"], 5);
-        assert_eq!(json["max"], 40.);
-        assert_eq!(json["h"].as_array().map(Vec::len), Some(19));
-    }
-
-    #[test]
-    fn input_to_the_next_frame_on_screen() {
-        let mut stats = Stats::new(Instant::now());
-        stats.input(Input::Key, 100 * MS);
-        // Committed before the key: not its frame.
-        stats.presented(99 * MS, Some((105 * MS, REFRESH, false)));
-        assert_eq!(stats.now.latency[4].count(), 0);
-        stats.presented(103 * MS, Some((112 * MS, REFRESH, false)));
-        assert_eq!(stats.now.latency[4].count(), 1);
-        assert_eq!(stats.now.latency[4].max_ms, 12.);
-        // Timed once, and not after a second without a frame.
-        stats.presented(115 * MS, Some((118 * MS, REFRESH, false)));
-        assert_eq!(stats.now.latency[4].count(), 1);
-        stats.input(Input::Click, 200 * MS);
-        stats.presented(1300 * MS, Some((1305 * MS, REFRESH, false)));
-        assert_eq!(stats.now.latency[5].count(), 0);
-        assert_eq!(stats.waiting, [None; TIMED_INPUTS]);
-        // Dropped frames count apart.
-        stats.presented(1310 * MS, None);
-        assert_eq!((stats.now.presented, stats.now.discarded), (4, 1));
-    }
-
-    #[test]
-    fn scrolling_smoothness() {
-        let mut stats = Stats::new(Instant::now());
-        let at = |refreshes: u64| 1000 * MS + refreshes * REFRESH;
-        // Not scrolling: not counted.
-        stats.presented(at(0), Some((at(0), REFRESH, false)));
-        stats.presented(at(1), Some((at(1), REFRESH, false)));
-        assert_eq!(stats.now.scroll_intervals, [0; 4]);
-        stats.input(Input::Scroll, at(1));
-        for refreshes in [2, 3, 5, 8, 30] {
-            stats.presented(at(refreshes), Some((at(refreshes), REFRESH, false)));
-        }
-        // 1, 1, 2 and 3 refreshes apart; the gap of 22 is a pause.
-        assert_eq!(stats.now.scroll_intervals, [2, 1, 1, 0]);
-    }
 
     #[test]
     fn page_loads() {

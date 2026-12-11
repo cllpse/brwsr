@@ -25,7 +25,7 @@
 
 ### What you get from Chromium
 
-brwsr has the web platform of Chrome 158, but not Chrome's own UI. CEF draws pages off screen, with no Chrome window around them, so features that need Chrome's dialogs or prompts are missing.
+brwsr has the web platform of Chrome 158, but not Chrome's own UI. CEF draws pages into brwsr's window, with no Chrome window around them, so features that need Chrome's dialogs or prompts are missing.
 
 **Works:**
 
@@ -33,15 +33,15 @@ brwsr has the web platform of Chrome 158, but not Chrome's own UI. CEF draws pag
 - **Video and audio codecs.** H.264, HEVC and AAC, which the official CEF builds leave out, so MP4 video plays (Google Photos, Twitch). brwsr ships CEF built with them by [cllpse/brwsr-cef](https://github.com/cllpse/brwsr-cef). VP9, AV1 and Opus as well; VP9 decodes on the GPU, and 4K at 60 fps plays without dropped frames.
 - **DRM-protected media**, through Widevine as in Chrome on Linux. Chromium downloads the Widevine module from Google in its first minute, and it's in use from the next start.
 - **Printing**, through the desktop's print dialog.
+- **Uploads and saving files**, through the desktop's file chooser: files, folders, and pages that save a file where you choose.
 - **Passkeys** on a security key or a phone: Chromium's own passkey dialog opens as a window of its own. There's no passkey store on the computer itself.
-- **WebGL**, page fullscreen, several downloads at once, and text copied and pasted between pages and other apps.
+- **WebGL**, page fullscreen, several downloads at once, and text, images and files copied and pasted between pages and other apps.
 
 **Missing:**
 
 - Extensions other than Proton Pass.
 - Camera, microphone, location and notifications. There's no prompt to ask you with, so pages are refused, and video calls can't use your camera or microphone.
 - Find in page, a DevTools window and private windows. Omarchy's private-window key (Super+Shift+Alt+B) opens an ordinary tab.
-- Copying images and files between pages and other apps; text works.
 - Ad blocking's scriptlets, `$redirect` and procedural filters, and turning blocking off for a site.
 
 ## Privacy
@@ -104,29 +104,31 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 
 ## Performance
 
-Against Google Chrome on the same Chromium version, so Blink and V8 are the same and the differences are everything around them. Measured with brwsr 0.4.0 on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; medians of 3 rounds of `bench/suite.py`. Lower is better, except frame rates and scores. The last column is brwsr's figure against Chrome's: −36% means 36% less than Chrome.
+Against Google Chrome on the same Chromium version, so Blink and V8 are the same and the differences are everything around them. Measured with brwsr 0.15 on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; one round of `bench/suite.py`, so differences of a few percent are noise. Lower is better, except frame rates and scores. The last column is brwsr's figure against Chrome's: −68% means 68% less than Chrome.
 
 | | brwsr | Chrome | brwsr vs Chrome |
 |---|---|---|---|
-| Startup: launch to window | **0.23 s** | 0.36 s | −36% |
-| Startup: memory, one page open | **179 MB** | 229 MB | −22% |
+| Startup: launch to window | 0.28 s | 0.28 s | 0% |
+| Startup: memory, one page open | **182 MB** | 213 MB | −15% |
 | Scrolling: frame rate | 165 fps | 165 fps | 0% |
-| Scrolling: frame commit to screen | **8.4–8.9 ms** | 12.1 ms | −31% to −26% |
-| Scrolling: CPU, power | 28%, 28.4 W | **17%, 21.1 W** | +65%, +35% |
-| 4K video at 60 fps: frames dropped, power | 0, 18.9 W | 0, **17.8 W** | 0, +6% |
-| 40 tabs at rest: CPU | **2.9%** | 9.8% | −70% |
-| 20 popular sites loaded: memory (1) | **2.57 GB** | 2.77 GB | −7% |
-| Speedometer 3.1 | 23.3 ± 6.3 | **29.9 ± 7.6** | −22% |
-| MotionMark 1.3.1 (2) | 295 | **1684** | −82% |
+| Scrolling: frame time, 95th percentile | 6.2 ms | 6.2 ms | 0% |
+| Scrolling: CPU, power | 17%, 14.2 W | 17%, 14.3 W | 0%, −1% |
+| WebGL: frame rate, power | 165 fps, 25.3 W | 160 fps, **23.6 W** | +3%, +7% |
+| 4K video at 60 fps: frames dropped, power | 0, **11.7 W** | 0, 12.3 W | 0, −5% |
+| 40 tabs at rest: CPU | **3.0%** | 9.3% | −68% |
+| 20 popular sites loaded: memory (1) | **2.74 GB** | 2.82 GB | −3% |
+| Speedometer 3.1 (2) | 23.3 ± 6.3 | **29.9 ± 7.6** | −22% |
+| MotionMark 1.3.1 (2, 3) | 295 | **1684** | −82% |
 
 1. brwsr blocks ads on them; Chrome ran without an ad blocker.
-2. brwsr draws a page at 30 fps while its frames change little, which saves power on small animations (Wikipedia's pulsing dot kept the GPU 20% busy at 165 Hz). MotionMark lowers its load as the frame rate drops, so its scenes shrink to almost nothing. Without that mode, brwsr scores 1260.
+2. Measured with brwsr 0.4.0, which drew pages off screen; not measured again since.
+3. brwsr draws a page at 30 fps while its frames change little, which saves power on small animations (Wikipedia's pulsing dot kept the GPU 20% busy at 165 Hz, off screen). MotionMark lowers its load as the frame rate drops, so its scenes shrink to almost nothing. Without that mode, brwsr scored 1260.
 
-All 47 measurements, what each one means, and how to run them: [docs/benchmarks.md](docs/benchmarks.md).
+All the measurements, 0.15's and the earlier ones, what each one means, and how to run them: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## How it works
 
-Each tab is a CEF browser rendering off screen. Chromium draws into GPU buffers (dmabufs), and brwsr hands each one to the compositor in a Wayland subsurface: a frame is an attach and a commit, with no copy and no redraw of brwsr's own window. brwsr times Chromium's frames to land about 2 ms before each vblank, and tells pages truthfully whether they're on screen and focused, so a background tab never starts its video on its own.
+Each tab is a CEF browser that Chromium draws straight into brwsr's window, in a Wayland subsurface, and commits to the compositor itself, as Chrome does: page frames pass through neither brwsr nor a copy, and brwsr's own window isn't redrawn for them. What brwsr draws over a page, such as the floating toolbar, goes in a subsurface of its own above it. brwsr tells pages truthfully whether they're on screen and focused, so a background tab never starts its video on its own.
 
 The details, and why each part works the way it does: [docs/how-it-works.md](docs/how-it-works.md).
 

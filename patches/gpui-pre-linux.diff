@@ -1,0 +1,331 @@
+diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/client.rs patches/gpui-pre-linux/src/linux/wayland/client.rs
+--- gpui-pre-linux/src/linux/wayland/client.rs	2006-07-24 03:21:28.000000000 +0200
++++ patches/gpui-pre-linux/src/linux/wayland/client.rs	2026-12-11 20:32:52.862142250 +0100
+@@ -78,6 +78,10 @@
+     xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
+ };
+ use wayland_protocols_plasma::blur::client::{org_kde_kwin_blur, org_kde_kwin_blur_manager};
++use wayland_protocols_wlr::data_control::v1::client::{
++    zwlr_data_control_device_v1, zwlr_data_control_manager_v1, zwlr_data_control_offer_v1,
++    zwlr_data_control_source_v1,
++};
+ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+ use xkbcommon::xkb::ffi::XKB_KEYMAP_FORMAT_TEXT_V1;
+ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
+@@ -248,6 +252,8 @@
+     pub data_device_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+     pub primary_selection_manager:
+         Option<zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1>,
++    /// brwsr: the clipboard, where the compositor has it (see `data_control`).
++    pub data_control_manager: Option<zwlr_data_control_manager_v1::ZwlrDataControlManagerV1>,
+     pub wm_base: xdg_wm_base::XdgWmBase,
+     pub shm: wl_shm::WlShm,
+     pub seat: wl_seat::WlSeat,
+@@ -295,6 +301,7 @@
+                 )
+                 .ok(),
+             primary_selection_manager: globals.bind(&qh, 1..=1, ()).ok(),
++            data_control_manager: globals.bind(&qh, 1..=2, ()).ok(),
+             shm: globals
+                 .bind(&qh, 1..=1, ())
+                 .context("Wayland compositor does not provide wl_shm")?,
+@@ -370,6 +377,10 @@
+     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
+     data_device: Option<wl_data_device::WlDataDevice>,
+     primary_selection: Option<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1>,
++    /// brwsr: the clipboard and primary selection through data-control, in
++    /// place of `data_device` and `primary_selection`, and its last offers.
++    data_control: Option<zwlr_data_control_device_v1::ZwlrDataControlDeviceV1>,
++    control_offers: Vec<DataOffer<zwlr_data_control_offer_v1::ZwlrDataControlOfferV1>>,
+     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
+     pre_edit_text: Option<String>,
+     ime_pre_edit: Option<String>,
+@@ -908,6 +919,9 @@
+         if let Some(data_device) = &state.data_device {
+             data_device.release();
+         }
++        if let Some(data_control) = &state.data_control {
++            data_control.destroy();
++        }
+         if let Some(text_input) = &state.text_input {
+             text_input.destroy();
+         }
+@@ -1050,14 +1064,25 @@
+         )
+         .context("failed to bind required Wayland globals")?;
+ 
++        // brwsr: with data-control, no wl_data_device or primary selection
++        // device. Hyprland sends the clipboard, and drops, only to a client's
++        // first device, and the app (brwsr) embeds Chromium on this
++        // connection, whose devices have to be the ones that get them.
++        let data_control = globals
++            .data_control_manager
++            .as_ref()
++            .map(|manager| manager.get_data_device(&seat, &qh, ()));
++
+         let data_device = globals
+             .data_device_manager
+             .as_ref()
++            .filter(|_| data_control.is_none())
+             .map(|data_device_manager| data_device_manager.get_data_device(&seat, &qh, ()));
+ 
+         let primary_selection = globals
+             .primary_selection_manager
+             .as_ref()
++            .filter(|_| data_control.is_none())
+             .map(|primary_selection_manager| primary_selection_manager.get_device(&seat, &qh, ()));
+ 
+         let cursor = Cursor::new(&conn, &globals, 24);
+@@ -1075,6 +1100,8 @@
+             cursor_shape_device: None,
+             data_device,
+             primary_selection,
++            data_control,
++            control_offers: Vec::new(),
+             text_input: None,
+             pre_edit_text: None,
+             ime_pre_edit: None,
+@@ -1456,6 +1483,20 @@
+ 
+     pub(crate) fn write_to_primary(&self, item: gpui::ClipboardItem) {
+         let mut state = self.0.borrow_mut();
++        if let Some(data_control) = state.data_control.clone() {
++            let Some(manager) = state.globals.data_control_manager.clone() else { return };
++            if data_control.version() < zwlr_data_control_device_v1::REQ_SET_PRIMARY_SELECTION_SINCE {
++                return;
++            }
++            state.clipboard.set_primary(item);
++            let source = manager.create_data_source(&state.globals.qh, true);
++            for mime_type in TEXT_MIME_TYPES {
++                source.offer(mime_type.to_string());
++            }
++            source.offer(state.clipboard.self_mime());
++            data_control.set_primary_selection(Some(&source));
++            return;
++        }
+         let (Some(primary_selection_manager), Some(primary_selection)) = (
+             state.globals.primary_selection_manager.clone(),
+             state.primary_selection.clone(),
+@@ -1481,6 +1522,17 @@
+ 
+     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
+         let mut state = self.0.borrow_mut();
++        if let Some(data_control) = state.data_control.clone() {
++            let Some(manager) = state.globals.data_control_manager.clone() else { return };
++            state.clipboard.set(item);
++            let source = manager.create_data_source(&state.globals.qh, false);
++            for mime_type in TEXT_MIME_TYPES {
++                source.offer(mime_type.to_string());
++            }
++            source.offer(state.clipboard.self_mime());
++            data_control.set_selection(Some(&source));
++            return;
++        }
+         let (Some(data_device_manager), Some(data_device)) = (
+             state.globals.data_device_manager.clone(),
+             state.data_device.clone(),
+@@ -1684,6 +1736,7 @@
+ delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wl_data_device_manager::WlDataDeviceManager);
++delegate_noop!(WaylandClientStatePtr: ignore zwlr_data_control_manager_v1::ZwlrDataControlManagerV1);
+ delegate_noop!(WaylandClientStatePtr: ignore zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wl_shm::WlShm);
+ delegate_noop!(WaylandClientStatePtr: ignore wl_shm_pool::WlShmPool);
+@@ -3011,6 +3064,96 @@
+     ]);
+ }
+ 
++// brwsr: the clipboard through data-control (see `data_control`).
++impl Dispatch<zwlr_data_control_device_v1::ZwlrDataControlDeviceV1, ()> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        _: &zwlr_data_control_device_v1::ZwlrDataControlDeviceV1,
++        event: zwlr_data_control_device_v1::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let client = this.get_client();
++        let mut state = client.borrow_mut();
++        let find = |state: &WaylandClientState, offer: Option<zwlr_data_control_offer_v1::ZwlrDataControlOfferV1>| {
++            let offer = offer?;
++            state.control_offers.iter().find(|wrapper| wrapper.inner.id() == offer.id()).cloned()
++        };
++        match event {
++            zwlr_data_control_device_v1::Event::DataOffer { id } => {
++                state.control_offers.push(DataOffer::new(id));
++                // At most the clipboard's, the primary selection's, and the
++                // next of each.
++                if state.control_offers.len() > 4 {
++                    state.control_offers.remove(0).inner.destroy();
++                }
++            }
++            zwlr_data_control_device_v1::Event::Selection { id } => {
++                let offer = find(&state, id);
++                state.clipboard.set_control_offer(offer);
++            }
++            zwlr_data_control_device_v1::Event::PrimarySelection { id } => {
++                let offer = find(&state, id);
++                state.clipboard.set_control_primary_offer(offer);
++            }
++            zwlr_data_control_device_v1::Event::Finished => {
++                state.data_control = None;
++            }
++            _ => {}
++        }
++    }
++
++    event_created_child!(WaylandClientStatePtr, zwlr_data_control_device_v1::ZwlrDataControlDeviceV1, [
++        zwlr_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (zwlr_data_control_offer_v1::ZwlrDataControlOfferV1, ()),
++    ]);
++}
++
++impl Dispatch<zwlr_data_control_offer_v1::ZwlrDataControlOfferV1, ()> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        data_offer: &zwlr_data_control_offer_v1::ZwlrDataControlOfferV1,
++        event: zwlr_data_control_offer_v1::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let client = this.get_client();
++        let mut state = client.borrow_mut();
++        if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event
++            && let Some(offer) = state
++                .control_offers
++                .iter_mut()
++                .find(|wrapper| wrapper.inner.id() == data_offer.id())
++        {
++            offer.add_mime_type(mime_type);
++        }
++    }
++}
++
++/// The data is whether the source is the primary selection's.
++impl Dispatch<zwlr_data_control_source_v1::ZwlrDataControlSourceV1, bool> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        source: &zwlr_data_control_source_v1::ZwlrDataControlSourceV1,
++        event: zwlr_data_control_source_v1::Event,
++        primary: &bool,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let client = this.get_client();
++        let state = client.borrow();
++        match event {
++            zwlr_data_control_source_v1::Event::Send { mime_type, fd } if *primary => {
++                state.clipboard.send_primary(mime_type, fd)
++            }
++            zwlr_data_control_source_v1::Event::Send { mime_type, fd } => state.clipboard.send(mime_type, fd),
++            zwlr_data_control_source_v1::Event::Cancelled => source.destroy(),
++            _ => {}
++        }
++    }
++}
++
+ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+     fn event(
+         this: &mut Self,
+diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clipboard.rs patches/gpui-pre-linux/src/linux/wayland/clipboard.rs
+--- gpui-pre-linux/src/linux/wayland/clipboard.rs	2006-07-24 03:21:28.000000000 +0200
++++ patches/gpui-pre-linux/src/linux/wayland/clipboard.rs	2026-12-11 20:32:52.862834937 +0100
+@@ -9,6 +9,7 @@
+ use strum::IntoEnumIterator;
+ use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
+ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
++use wayland_protocols_wlr::data_control::v1::client::zwlr_data_control_offer_v1::ZwlrDataControlOfferV1;
+ 
+ use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
+ use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
+@@ -35,6 +36,9 @@
+     current_offer: Option<DataOffer<WlDataOffer>>,
+     cached_primary_read: Option<ClipboardItem>,
+     current_primary_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
++    // brwsr: the offers through data-control, used in place of those above.
++    control_offer: Option<DataOffer<ZwlrDataControlOfferV1>>,
++    control_primary_offer: Option<DataOffer<ZwlrDataControlOfferV1>>,
+ }
+ 
+ pub(crate) trait ReceiveData {
+@@ -47,6 +51,12 @@
+     }
+ }
+ 
++impl ReceiveData for ZwlrDataControlOfferV1 {
++    fn receive_data(&self, mime_type: String, fd: BorrowedFd<'_>) {
++        self.receive(mime_type, fd);
++    }
++}
++
+ impl ReceiveData for ZwpPrimarySelectionOfferV1 {
+     fn receive_data(&self, mime_type: String, fd: BorrowedFd<'_>) {
+         self.receive(mime_type, fd);
+@@ -149,6 +159,8 @@
+             current_offer: None,
+             cached_primary_read: None,
+             current_primary_offer: None,
++            control_offer: None,
++            control_primary_offer: None,
+         }
+     }
+ 
+@@ -170,6 +182,16 @@
+         self.current_primary_offer = data_offer;
+     }
+ 
++    pub fn set_control_offer(&mut self, data_offer: Option<DataOffer<ZwlrDataControlOfferV1>>) {
++        self.cached_read = None;
++        self.control_offer = data_offer;
++    }
++
++    pub fn set_control_primary_offer(&mut self, data_offer: Option<DataOffer<ZwlrDataControlOfferV1>>) {
++        self.cached_primary_read = None;
++        self.control_primary_offer = data_offer;
++    }
++
+     pub fn self_mime(&self) -> String {
+         self.self_mime.clone()
+     }
+@@ -191,6 +213,19 @@
+     }
+ 
+     pub fn read(&mut self) -> Option<ClipboardItem> {
++        if let Some(offer) = self.control_offer.as_ref() {
++            if let Some(cached) = self.cached_read.clone() {
++                return Some(cached);
++            }
++            if offer.has_mime_type(&self.self_mime) {
++                return self.contents.clone();
++            }
++            let item = offer
++                .read_text(&self.connection)
++                .or_else(|| offer.read_image(&self.connection))?;
++            self.cached_read = Some(item.clone());
++            return Some(item);
++        }
+         let offer = self.current_offer.as_ref()?;
+         if let Some(cached) = self.cached_read.clone() {
+             return Some(cached);
+@@ -209,6 +244,19 @@
+     }
+ 
+     pub fn read_primary(&mut self) -> Option<ClipboardItem> {
++        if let Some(offer) = self.control_primary_offer.as_ref() {
++            if let Some(cached) = self.cached_primary_read.clone() {
++                return Some(cached);
++            }
++            if offer.has_mime_type(&self.self_mime) {
++                return self.primary_contents.clone();
++            }
++            let item = offer
++                .read_text(&self.connection)
++                .or_else(|| offer.read_image(&self.connection))?;
++            self.cached_primary_read = Some(item.clone());
++            return Some(item);
++        }
+         let offer = self.current_primary_offer.as_ref()?;
+         if let Some(cached) = self.cached_primary_read.clone() {
+             return Some(cached);

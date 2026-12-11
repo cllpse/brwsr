@@ -1,12 +1,13 @@
-//! How often Chromium draws a page: its windowless frame rate, adapted to
-//! what changes on the page.
+//! How often Chromium draws a page, adapted to what changes on the page
+//! (set through embed.rs's `Pacing`).
 //!
-//! Off screen, Chromium draws and copies the whole page for every frame,
-//! however little of it changed. On a 165 Hz display, the pulsing dot in
-//! Wikipedia's toolbar kept the GPU 20% busy that way (3 W), where Chrome,
-//! drawing only what changed, kept it 1% busy. So while only small parts of
-//! the page change and nothing is pointed at, typed or scrolled, frames come
-//! at `LOW_RATE`. Any larger change, any input, or sound playing brings back
+//! When brwsr drew pages off screen (before 0.15), Chromium drew and copied
+//! the whole page for every frame, however little of it changed. On a
+//! 165 Hz display, the pulsing dot in Wikipedia's toolbar kept the GPU 20%
+//! busy that way (3 W), where Chrome, drawing only what changed, kept it 1%
+//! busy. So while only small parts of the page change and nothing is pointed
+//! at, typed or scrolled, frames come at `LOW_RATE`; it stays for embedded
+//! pages too (see AGENTS.md's decisions). Any larger change, any input, or sound playing brings back
 //! the display's rate at once.
 //!
 //! A small video playing muted (under `SMALL` of the page) plays at
@@ -67,15 +68,6 @@ impl Pacer {
     }
 }
 
-/// The share of a `content` sized page an update rect covers.
-pub fn share(update: (i32, i32), content: (u32, u32)) -> f64 {
-    let area = content.0 as f64 * content.1 as f64;
-    if area <= 0. {
-        return 1.;
-    }
-    (update.0.max(0) as f64 * update.1.max(0) as f64 / area).min(1.)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,13 +108,5 @@ mod tests {
         let t = Instant::now();
         let pacer = Pacer::new(24, t);
         assert_eq!(pacer.rate(false, t + 1000 * MS), 24);
-    }
-
-    #[test]
-    fn shares() {
-        assert_eq!(share((3840, 2160), (3840, 2160)), 1.);
-        assert!(share((40, 40), (3840, 2160)) < SMALL);
-        assert!(share((800, 600), (3840, 2160)) > SMALL);
-        assert_eq!(share((10, 10), (0, 0)), 1.);
     }
 }

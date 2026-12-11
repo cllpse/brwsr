@@ -121,11 +121,16 @@ wrap_app! {
             switch("noerrdialogs", None);
             // Don't ask the desktop keyring for a password store.
             switch("password-store", Some("basic"));
-            // GPU frames (dmabufs) need Chromium's GPU process to allocate
-            // native pixmaps. Its Wayland and headless backends fail to;
-            // X11 (XWayland) works. Only buffer allocation goes through X11:
-            // our window is native Wayland.
-            switch("ozone-platform", Some("x11"));
+            // Pages are Wayland windows of their own, on GPUI's connection
+            // (see embed.rs), drawn at the page zoom by Chromium's device
+            // scale factor, as Chrome is in the benchmarks.
+            switch("ozone-platform", Some("wayland"));
+            switch("force-device-scale-factor", Some(&crate::webview::PAGE_ZOOM.to_string()));
+            // Opaque frames in a format without alpha (brwsr-cef's patch).
+            // Hyprland goes by the format, not the opaque region: in RGBA, it
+            // blurred behind the page on every frame, and its GPU time
+            // scrolling a page at 4K/165 Hz was 60% instead of about 20%.
+            switch("brwsr-opaque-rgbx", None);
             // Extra switches for experiments: BRWSR_CEF_SWITCHES="a b=c".
             if let Ok(extra) = std::env::var("BRWSR_CEF_SWITCHES") {
                 for item in extra.split_whitespace() {
@@ -135,9 +140,9 @@ wrap_app! {
                     }
                 }
             }
-            // ANGLE on EGL, as Chrome uses on Wayland, rather than on GLX,
-            // its default on X11. Through GLX the GPU process can't use
-            // VA-API's decoded video frames directly and converts each one
+            // ANGLE on EGL, as Chrome uses on Wayland. Off screen, on X11,
+            // Chromium chose GLX, through which the GPU process can't use
+            // VA-API's decoded video frames directly and converted each one
             // first (VA-API post-processing: 9% of the GPU's compute engine
             // for 4K at 60 fps).
             if command_line.has_switch(Some(&"use-angle".into())) == 0 {
@@ -174,8 +179,8 @@ wrap_app! {
             add_to_list("enable-features", "OverlayScrollbar:mode/overlay");
             // No FedCM (navigator.credentials.get({identity})), the API
             // "Sign in with Google" uses where it finds it. Its dialogs are
-            // Chrome views on a Chrome browser window, which an off-screen
-            // browser lacks: in Chromium 158, IdentityDialogController::
+            // Chrome views on a Chrome browser window, which a CEF browser
+            // lacks: in Chromium 158, IdentityDialogController::
             // TrySetAccountView reads a null BrowserWindowInterface, and the
             // browser crashed each time claude.ai's login page started
             // signing a returning Google account in. Without the API, Google's
@@ -199,14 +204,16 @@ wrap_app! {
 /// Runs CEF's subprocess logic. Returns `Some(exit code)` when this process
 /// is a CEF helper (renderer, GPU, ...) and must exit.
 pub fn execute_subprocess(args: &args::Args) -> Option<i32> {
-    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    let _ = api_hash(crate::embed::api_version(), 0);
     let mut app = BrowserApp::new();
     let code = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     (code >= 0).then_some(code)
 }
 
-/// Initializes CEF in the browser process; its UI thread starts.
-pub fn initialize(args: &args::Args) {
+/// Initializes CEF in the browser process; its UI thread starts. Chromium
+/// shares GPUI's Wayland connection (`surfaces`), to embed pages in its
+/// window (see embed.rs).
+pub fn initialize(args: &args::Args, surfaces: crate::embed::Surfaces) {
     let _ = EXTENSIONS.set(crate::extensions::installed());
 
     // Cookies, history and caches persist here.
@@ -215,7 +222,6 @@ pub fn initialize(args: &args::Args) {
         // Chromium's sandbox needs a setuid helper or unprivileged user
         // namespaces. BRWSR_NO_SANDBOX=1 turns it off if neither works.
         no_sandbox: std::env::var_os("BRWSR_NO_SANDBOX").is_some() as _,
-        windowless_rendering_enabled: 1,
         multi_threaded_message_loop: 1,
         root_cache_path: root.to_string_lossy().as_ref().into(),
         cache_path: root.join("profile").to_string_lossy().as_ref().into(),
@@ -229,12 +235,7 @@ pub fn initialize(args: &args::Args) {
         *slot = Some(relaunches);
     }
     let mut app = BrowserApp::new();
-    let ok = cef::initialize(
-        Some(args.as_main_args()),
-        Some(&settings),
-        Some(&mut app),
-        std::ptr::null_mut(),
-    );
+    let ok = crate::embed::initialize(args, &settings, &mut app, surfaces);
     // brwsr is running already, on this profile: Chromium has handed it this
     // launch's arguments, and it opens them (see `ProcessHandler`).
     if ok != 1
@@ -247,7 +248,11 @@ pub fn initialize(args: &args::Args) {
 }
 
 /// Waits (briefly) for closing browsers to finish, then shuts CEF down.
-/// Call after the GPUI app has quit and every browser was asked to close.
+/// Call on GPUI's main thread, where CEF was initialized, once every
+/// browser was asked to close, and before GPUI quits: Chromium uses GPUI's
+/// Wayland connection until it's shut down (it hides closing pages' surfaces,
+/// and its cursor factory makes a cursor as it goes), and after GPUI had
+/// disconnected, it crashed on every quit (SIGSEGV in libwayland).
 pub fn shutdown() {
     let deadline = Instant::now() + Duration::from_secs(2);
     while crate::client::OPEN_BROWSERS.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {

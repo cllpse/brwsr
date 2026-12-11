@@ -263,7 +263,7 @@ fn xdg_open(path: &Path) {
 
 /// The desktop's download folder: `XDG_DOWNLOAD_DIR` in `user-dirs.dirs`,
 /// else ~/Downloads. Made if it isn't there.
-fn download_dir() -> PathBuf {
+pub fn download_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);

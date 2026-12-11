@@ -2,6 +2,47 @@
 
 The full results behind the [README](../README.md)'s table.
 
+## 0.15: pages drawn into the window
+
+brwsr 0.15 has Chromium draw each page straight into the window (see [how-it-works.md](how-it-works.md)), where 0.14 and earlier drew pages off screen and showed the frames. Measured on 2026-12-11 with `bench/suite.py`: one round, on the same machine as below, with Google Chrome 158.0.8127.107. The 0.15 column is the embedding build just before the release, which differs from 0.15.0 only in code for the old path that it no longer ran, and in a diagnostic log line in CEF; the 0.14 column is the installed 0.14.0. One round is noisier than the medians below: differences of a few percent are noise.
+
+| Metric | What it measures | brwsr 0.15 | brwsr 0.14 | Chrome |
+|---|---|---|---|---|
+| Startup: window | Launch to the window on screen | 0.28 s | 0.23 s | 0.28 s |
+| Startup: page loaded | Launch to a local page's load event | 0.30 s | 0.25 s | 0.26 s |
+| Startup: memory | With that one page open | 182 MB | 180 MB | 213 MB |
+| Startup: graphics memory | VRAM and GTT | 469 MB | 363 MB | 245 MB |
+| Scroll: frame rate | A long page scrolled by script, frames per second | 165 | 165 | 165 |
+| Scroll: frame time, 95th percentile | Time between the page's frames | 6.2 ms | 6.9 ms | 6.2 ms |
+| Scroll: CPU | While scrolling | 17% | 22% | 17% |
+| Scroll: GPU busy | The whole GPU | 32% | 53% | 31% |
+| Scroll: power | While scrolling | 14.2 W | 18.9 W | 14.3 W |
+| Scroll: graphics memory | While scrolling | 421 MB | 478 MB | 234 MB |
+| WebGL: frame rate | A GPU-bound WebGL animation, frames per second | 165 | 165 | 160 |
+| WebGL: CPU | While animating | 20% | 26% | 17% |
+| WebGL: GPU busy | While animating | 68% | 76% | 66% |
+| WebGL: power | While animating | 25.3 W | 39.5 W | 23.6 W |
+| 4K video: frames | VP9 2160p at 60 fps: frames shown per second, dropped | 60, 0 | 60, 0 | 60, 0 |
+| 4K video: CPU | While playing | 15% | 16% | 13% |
+| 4K video: GPU busy | While playing | 12% | 23% | 13% |
+| 4K video: power | While playing | 11.7 W | 13.2 W | 12.3 W |
+| Audio: CPU | Music playing in a background tab | 3.2% | 3.2% | 4.5% |
+| Audio: power | Music playing in a background tab | 6.8 W | 7.1 W | 7.5 W |
+| 40 tabs: load time | Opening 40 local pages at once, until all loaded | 0.7 s | 0.6 s | 0.8 s |
+| 40 tabs: CPU after | Once loaded, at rest | 3.0% | 3.9% | 9.3% |
+| 40 tabs: power after | Once loaded, at rest | 10.6 W | 10.9 W | 11.6 W |
+| 40 tabs: memory | Once loaded | 1068 MB | 1072 MB | 1117 MB |
+| 40 tabs: graphics memory | Once loaded | 554 MB | 662 MB | 336 MB |
+| 20 sites: memory (1) | Opening 20 popular sites at once, once loaded | 2744 MB | 2923 MB | 2821 MB |
+| 20 sites: load time (2) | Until all loaded | 5.3 s | 5.1 s | 6.0 s |
+
+1. brwsr blocks ads on them; Chrome ran without an ad blocker.
+2. In the round above, one site took 16 s in 0.15 (12.1 s for all 20); a second round of 0.15 against a 0.15 build drawing off screen gave 5.3 s and 5.1 s, which is in this row. Chrome's is from the round above. The CPU and power once loaded swung widely between rounds in every browser, and aren't listed.
+
+Not measured again: the latencies from Wayland traces, Speedometer and MotionMark. Embedded, Chromium commits its own frames, as Chrome does. The 30 fps mode still applies, so MotionMark's score is likely still held down by it.
+
+## 0.4.0: pages drawn off screen
+
 brwsr 0.4.0 (CEF 158.0.8127.89) against Google Chrome 158.0.8127.107, the same Chromium version, so Blink and V8 are the same in both: the differences are what each does around them. Measured on a Ryzen 7 8745HS with Radeon 780M graphics, a 4K display at 165 Hz, Hyprland. Each browser ran alone, its window filling an empty workspace, pages at 150% zoom. Unless noted, figures are medians of 3 rounds of `bench/suite.py` (see [AGENTS.md](../AGENTS.md)). CPU is the browser's processes, where 100% is one core. Power is the chip's package power (CPU, GPU and memory). Memory is all the browser's processes; graphics memory, the VRAM and GTT it added. Lower is better, except for frame rates and scores.
 
 | Metric | What it measures | brwsr | Chrome |

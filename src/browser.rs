@@ -97,6 +97,70 @@ const FLOATING_SIDE: f32 = 0.15;
 /// `toolbar::elevation_5`) and less elsewhere.
 const SHADOW_REACH: f32 = 40.;
 
+/// How far the shadow of the context menu and of the suggestions reaches past
+/// them: 19 px below (4 px down, 3 px spread and three times the 4 px blur
+/// of `toolbar::elevation_3`), less elsewhere.
+const MENU_SHADOW_REACH: f32 = 24.;
+
+/// `child`, and its shadow `reach` around it, shown above the page by
+/// `overlay` (see `subsurface::Overlay`), taking the pointer's input where
+/// the child is.
+/// Each overlay shows its part of GPUI's frame, shadows and all. Where a
+/// part (the menu, the suggestions) and the toolbar's overlay `toolbar`
+/// overlap, both showed the same pixels, one subsurface over the other: the
+/// shadows there were drawn twice, darker, with an edge where the toolbar's
+/// overlay begins. The part's own then stops where the toolbar's begins,
+/// which shows the rest once.
+fn clear_of(part: Bounds<Pixels>, toolbar: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let Some(toolbar) = toolbar else { return part };
+    let spans = toolbar.left() <= part.left() && toolbar.right() >= part.right();
+    if !spans || toolbar.top() >= part.bottom() || toolbar.bottom() <= part.top() {
+        return part;
+    }
+    let (top, bottom) = if toolbar.top() > part.top() {
+        (part.top(), toolbar.top())
+    } else if toolbar.bottom() < part.bottom() {
+        (toolbar.bottom(), part.bottom())
+    } else {
+        return part;
+    };
+    Bounds::from_corners(point(part.left(), top), point(part.right(), bottom))
+}
+
+/// Shows `child` above the page, in `overlay`, clear of the toolbar's
+/// overlay (see `clear_of`).
+fn lift(child: impl IntoElement, overlay: Overlay, reach: f32, toolbar: Overlay) -> AnyElement {
+    div()
+        .relative()
+        .flex()
+        .child(child)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let input = bounds.dilate(px(-reach));
+                    let shown = clear_of(bounds, toolbar.shown());
+                    // What of it the toolbar's overlay shows takes input there.
+                    if shown != bounds
+                        && let Some(theirs) = toolbar.shown()
+                    {
+                        let lent = input.intersect(&theirs);
+                        if lent.size.width > px(0.) && lent.size.height > px(0.) {
+                            toolbar.lend_input(lent);
+                        }
+                    }
+                    overlay.paint(shown, input.intersect(&shown), window)
+                },
+            )
+            .absolute()
+            .top(px(-reach))
+            .left(px(-reach))
+            .right(px(-reach))
+            .bottom(px(-reach)),
+        )
+        .into_any_element()
+}
+
 /// The widest the small toolbar's site gets; longer ones end in an
 /// ellipsis.
 const SMALL_SITE_WIDTH: f32 = 320.;
@@ -240,9 +304,11 @@ impl Tab {
 
 pub struct BrowserWindow {
     browser: Entity<Browser>,
-    /// Shows the floating toolbar above the page, where pages are shown in
-    /// subsurfaces.
-    overlay: Option<Overlay>,
+    /// Show the floating toolbar, the context menu and the suggestions
+    /// above the page, which Chromium draws in a subsurface (see embed.rs).
+    overlay: Overlay,
+    menu_overlay: Overlay,
+    suggestions_overlay: Overlay,
     /// The floating toolbar's distance from the window's edge, on its way
     /// to its place (see `floating.rs`).
     slide: crate::floating::Tween,
@@ -256,7 +322,9 @@ impl BrowserWindow {
         let observe = cx.observe(&browser, |_, _, cx| cx.notify());
         Self {
             browser,
-            overlay: crate::subsurface::wanted().then(Overlay::new),
+            overlay: Overlay::new(),
+            menu_overlay: Overlay::new(),
+            suggestions_overlay: Overlay::new(),
             slide: crate::floating::Tween::new(FLOATING_EDGE),
             _observe: observe,
         }
@@ -290,9 +358,10 @@ fn forward<A: Action>(
     }
 }
 
-/// A listener for the mouse's back or forward button, anywhere in the
-/// window: `go` on the active page, on release, as in Chromium. Pages never
-/// see these buttons, as CEF's off-screen input has none.
+/// A listener for the mouse's back or forward button over the window's own
+/// surfaces (the toolbar, and what it draws over the page): `go` on the
+/// active page, on release, as in Chromium. Over the page, Chromium
+/// navigates on them itself, and embed.rs doesn't pass them on.
 fn navigate(
     browser: &Entity<Browser>,
     go: fn(&WebView),
@@ -310,13 +379,22 @@ impl Render for BrowserWindow {
         let browser = &self.browser;
         let bar = cx.global::<Look>().bar;
         let page_fullscreen = browser.update(cx, |browser, cx| browser.page_fullscreen(window, cx));
-        let suggestions = browser.update(cx, |browser, cx| browser.render_suggestions(window, cx));
+        let suggestions_overlay = self.suggestions_overlay.clone();
+        let toolbar_overlay = self.overlay.clone();
+        let suggestions =
+            browser.update(cx, |browser, cx| browser.render_suggestions(suggestions_overlay, toolbar_overlay, window, cx));
+        if suggestions.is_none() {
+            self.suggestions_overlay.hide();
+        }
         let page = browser.read(cx).active_view().cloned();
         let context_menu = browser
             .read(cx)
             .context_menu
             .as_ref()
             .map(|shown| (shown.position, shown.menu.clone()));
+        if context_menu.is_none() {
+            self.menu_overlay.hide();
+        }
         let (at_bottom, floats, show, place) = {
             let settings = settings::lock();
             (settings.position() == Position::Bottom, settings.floats(), settings.show(), settings.toolbar_key())
@@ -341,8 +419,7 @@ impl Render for BrowserWindow {
         crate::client::set_room((floats && !at_bottom).then_some([room, FLOATING_SIDE]));
         // Above the page, below it, or floating over its top or bottom. The
         // page's subsurface would hide a floating toolbar, so the toolbar is
-        // shown above it too (see subsurface::Overlay); without that, GPUI's
-        // renderer reports the page covered and GPUI draws it instead.
+        // shown above it too (see subsurface::Overlay).
         let mut away = false;
         let (above, below, floating, lifted) = if !floats && !at_bottom {
             (toolbar, None, None, None)
@@ -388,7 +465,10 @@ impl Render for BrowserWindow {
             });
             // Its part of the window, what of it is on the window.
             let (low, high) = ((at - SHADOW_REACH).max(0.), at + height + SHADOW_REACH);
-            let overlay = self.overlay.clone().filter(|_| floating.is_some() && high > low);
+            let overlay = (floating.is_some() && high > low).then(|| self.overlay.clone());
+            // Where the toolbar is, as it last drew: the pointer's input
+            // there goes to it over the page.
+            let toolbar_bounds = browser.read(cx).floating_bounds.clone();
             let lifted = overlay.map(|overlay| {
                 div()
                     .absolute()
@@ -400,7 +480,12 @@ impl Render for BrowserWindow {
                     .child(
                         canvas(
                             |_, _, _| {},
-                            move |bounds, _, window, _| overlay.paint(bounds, window),
+                            move |bounds, _, window, _| {
+                                let input = toolbar_bounds.get().map_or_else(Bounds::default, |toolbar| {
+                                    toolbar.intersect(&bounds)
+                                });
+                                overlay.paint(bounds, input, window)
+                            },
                         )
                         .size_full(),
                     )
@@ -408,10 +493,8 @@ impl Render for BrowserWindow {
             (None, None, floating, lifted)
         };
         crate::perf::toolbar(place, away);
-        if lifted.is_none()
-            && let Some(overlay) = &self.overlay
-        {
-            overlay.hide();
+        if lifted.is_none() {
+            self.overlay.hide();
         }
         let (back, forth) = (
             MouseButton::Navigate(NavigationDirection::Back),
@@ -484,6 +567,7 @@ impl Render for BrowserWindow {
             .children(floating)
             .children(suggestions)
             .when_some(context_menu, |this, (position, menu)| {
+                let menu = lift(menu, self.menu_overlay.clone(), MENU_SHADOW_REACH, self.overlay.clone());
                 this.child(deferred(
                     anchored()
                         .position(position)
@@ -524,6 +608,9 @@ pub struct Browser {
     omnibox: Omnibox,
     /// Where the active tab was last drawn: suggestions show under it.
     active_tab_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the floating toolbar drew last, while pages are embedded (see
+    /// `BrowserWindow::render`).
+    floating_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     next_tab_id: u64,
     /// The page's context menu, while it's open.
     context_menu: Option<ShownMenu>,
@@ -643,6 +730,7 @@ impl Browser {
             page_fullscreen: None,
             omnibox: Omnibox::default(),
             active_tab_bounds: Rc::default(),
+            floating_bounds: Rc::default(),
             next_tab_id: 0,
             context_menu: None,
             tab_widths: tab_widths::Animator::default(),
@@ -779,7 +867,7 @@ impl Browser {
 
     /// Handles a right-click in the page: a link opens in a new tab right
     /// away. A text field gets a menu of the editing commands it allows
-    /// (Chromium's own menu can't show for an off-screen browser), and
+    /// (brwsr's own, not Chromium's), and
     /// selected text elsewhere one to copy it; selected text can be searched
     /// for too. Nothing happens for anything else.
     fn on_right_click(
@@ -817,10 +905,7 @@ impl Browser {
             let mut menu = ContextMenu::new(cx);
             for command in commands {
                 let click = click.clone();
-                menu = menu.item(command.label(), move |_, cx| {
-                    if let EditCommand::Paste = command {
-                        crate::clipboard::offer_to_pages(cx);
-                    }
+                menu = menu.item(command.label(), move |_, _| {
                     click.run(command);
                 });
             }
@@ -1688,7 +1773,14 @@ impl Browser {
     }
 
     /// The suggestions under the active tab, while the field is edited.
-    fn render_suggestions(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Shown above the page by `overlay`.
+    fn render_suggestions(
+        &mut self,
+        overlay: Overlay,
+        toolbar: Overlay,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.suggestions_shown(window, cx) {
             return None;
         }
@@ -1801,7 +1893,7 @@ impl Browser {
                     .anchor(anchor)
                     .position(position)
                     .snap_to_window_with_margin(px(8.))
-                    .child(popup),
+                    .child(lift(popup, overlay, MENU_SHADOW_REACH, toolbar)),
             )
             .into_any_element(),
         )
@@ -1877,6 +1969,11 @@ impl Browser {
                 };
                 if self.active_view() == Some(view) && hides && self.hiding.read(*reading) {
                     cx.notify();
+                }
+            }
+            WebViewEvent::Focus => {
+                if self.active_view() == Some(view) {
+                    window.focus(&view.read(cx).focus_handle(), cx);
                 }
             }
             // Not the last tab, though: that would close the window.
@@ -2980,6 +3077,12 @@ impl Render for Browser {
                     .shadow(toolbar::elevation_5())
                     .when(shape.width < 1., |this| this.overflow_hidden())
                     .occlude()
+                    .child({
+                        let floating_bounds = self.floating_bounds.clone();
+                        canvas(move |bounds, _, _| floating_bounds.set(Some(bounds)), |_, _, _, _| {})
+                            .absolute()
+                            .size_full()
+                    })
                     // Small until used, pointed at by where the pointer is,
                     // not GPUI's hover: the active tab's grab area occludes
                     // the toolbar behind it, so over it (or the bookmark
