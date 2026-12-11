@@ -226,8 +226,7 @@ const MARKER: &str = "\u{1}brwsr-dodge:";
 /// one to rise above.
 const MOST: f32 = 0.4;
 
-/// How often, at most, the script looks again after the page changed, in
-/// milliseconds; it looks once the page is idle after that, too (see
+/// How often, at most, the script looks, in milliseconds (see
 /// `PAGE_SCRIPT`).
 pub const THROTTLE_MS: u32 = 150;
 
@@ -241,11 +240,11 @@ pub const THROTTLE_MS: u32 = 150;
 /// A focused field under the toolbar counts too. It reports how far up from
 /// the page's bottom they reach, in device pixels, when that changes.
 ///
-/// It looks at ten points in the band, in two rows. It looks again, at most
-/// every `throttle` ms, as the page changes, scrolls, resizes or moves
-/// focus, and only while the page is idle: after it has drawn, so the
-/// page's layout is already done and the look doesn't force it, and a point
-/// at a time, so it never holds up the page's own work (`schedule`). It
+/// It looks at ten points in the band, in two rows. It looks again as the
+/// page changes, scrolls, resizes or moves focus, at most every `throttle`
+/// ms, and only while the page is idle: after it has drawn, so the page's
+/// layout is already done and the look doesn't force it, and a point at a
+/// time, so it never holds up the page's own work (`schedule`). It
 /// doesn't watch inline styles: pages that animate in script rewrite them
 /// every frame, which would have it look all through a playing video (a
 /// banner is put in, or its class changes, as it comes up). Run again, it
@@ -315,10 +314,17 @@ const PAGE_SCRIPT: &str = r#"(marker, side, bottom, height, most, throttle) => {
   // Looks once the page is idle after drawing, so its layout is done, and
   // only while it stays idle: a hit test costs up to 0.3 ms on a YouTube
   // video's page, so a look is spread over idle periods, a point at a time,
-  // and never holds up a frame. Again at most every `throttle` ms, and less
-  // often where looking costs more, so it takes at most a twentieth of the
-  // page's time.
-  let pass = null, again = false, cost = 0, last = 0;
+  // and never holds up a frame. At most every `throttle` ms, and less often
+  // where looking costs more, so it takes at most a twentieth of the page's
+  // time. The first change after a quiet spell is looked at right away:
+  // waiting `throttle` ms for it, the toolbar stayed over a banner that had
+  // come up for 160 ms before it moved, which read as lag. While something
+  // that stays put slides or fades in or out (a CSS animation or transition
+  // with an end), it's looked at again as soon as the cost allows, so the
+  // toolbar moves with it: looking only at its start and end, the toolbar
+  // stayed put while a banner rose under it and moved once it was up.
+  let pass = null, again = false, cost = 0, last = 0, looked = -Infinity;
+  const moving = new Set();
   const step = (deadline) => {
     if (!on || document.hidden) { pass = null; return; }
     const began = performance.now();
@@ -328,19 +334,22 @@ const PAGE_SCRIPT: &str = r#"(marker, side, bottom, height, most, throttle) => {
     if (!done) { requestIdleCallback(step, { timeout: throttle }); return; }
     pass = null;
     last = cost;
-    if (again) { again = false; schedule(); }
+    if (again || moving.size) { again = false; schedule(); }
   };
   const schedule = () => {
     if (!on) return;
     if (pass) { again = true; return; }
     if (timer) return;
+    const spacing = moving.size ? last * 20 : Math.max(throttle, last * 20);
+    const wait = looked + spacing - performance.now();
     timer = setTimeout(() => {
       timer = 0;
       if (!on || document.hidden) return;
       pass = look();
       cost = 0;
+      looked = performance.now();
       requestIdleCallback(step, { timeout: throttle });
-    }, Math.max(throttle, last * 20));
+    }, Math.max(0, wait));
   };
 
   new MutationObserver(schedule).observe(document, {
@@ -349,6 +358,15 @@ const PAGE_SCRIPT: &str = r#"(marker, side, bottom, height, most, throttle) => {
   });
   for (const type of ['scroll', 'resize', 'focusin', 'focusout', 'transitionend', 'animationend', 'visibilitychange', 'load']) {
     addEventListener(type, schedule, { capture: true, passive: true });
+  }
+  const ends = (e) => e.target.getAnimations?.().some(a => Number.isFinite(a.effect?.getComputedTiming().endTime));
+  for (const type of ['animationstart', 'transitionrun']) {
+    addEventListener(type, (e) => {
+      if (e.target.nodeType === 1 && ends(e) && stays(e.target)) { moving.add(e.target); schedule(); }
+    }, { capture: true, passive: true });
+  }
+  for (const type of ['animationend', 'animationcancel', 'transitionend', 'transitioncancel']) {
+    addEventListener(type, (e) => { if (moving.delete(e.target)) schedule(); }, { capture: true, passive: true });
   }
   window[key] = {
     place(s, b, ht) { side = s; bottom = b; height = ht; on = true; schedule(); },
