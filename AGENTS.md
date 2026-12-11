@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How to work on brwsr: building, where things are, measuring and releasing. `README.md` says what the browser does and, briefly, how.
+How to work on brwsr: building, where things are, measuring and releasing. `README.md` says what the browser does and, briefly, how; `docs/how-it-works.md` says how in full, and `docs/benchmarks.md` has the measurements against Chrome.
 
 ## Build, run, test
 
@@ -72,7 +72,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 
 ## Measuring
 
-- `bench/suite.py` compares brwsr with Google Chrome, scenario by scenario, in about 3 minutes: startup, scrolling, WebGL, 4K video, audio in a background tab, 40 tabs and 20 real sites. `speedometer` and `motionmark` run when named. `--rounds N` repeats; `--only brwsr,brwsr-dev,chrome` picks the browsers. `brwsr` is the installed copy, `brwsr-dev` this tree's build (`target/bundle-release`, as `./run.sh` leaves it). Results go to `bench/out/suite-<time>.json`; `--report <file>` prints one again. The file's docstring defines each measurement.
+- `bench/suite.py` compares brwsr with Google Chrome, scenario by scenario, in about 3 minutes: startup, scrolling, WebGL, 4K video, audio in a background tab, 40 tabs and 20 real sites. `speedometer` and `motionmark` run when named. `--rounds N` repeats; `--only brwsr,brwsr-dev,chrome` picks the browsers. `brwsr` is the installed copy, `brwsr-dev` this tree's build (`target/bundle-release`, as `./run.sh` leaves it). Results go to `bench/out/suite-<time>.json`; `--report <file>` prints one again. The file's docstring defines each measurement. New figures go in `docs/benchmarks.md`, and the README's short table takes its rows from there.
 - Run `bench/media.sh` once first, for the test videos and audio. `--warmup` fills the browsers' profiles (caches, ad block lists).
 - `bench/probe.py` runs one browser on a page that idles, scrolls and idles again, and splits CPU, GPU time and memory by process.
 - The suite runs each browser alone on Hyprland workspace 7 and switches the screen there. Power and GPU figures are the whole machine's, so close anything busy (a playing video skews them). Don't close browsers you didn't start.
