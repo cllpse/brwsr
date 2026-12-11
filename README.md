@@ -104,20 +104,20 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 
 ## Performance
 
-Against Google Chrome on the same Chromium version, so Blink and V8 are the same and the differences are everything around them. Measured with brwsr 0.4.0 on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; medians of 3 rounds of `bench/suite.py`. Lower is better, except frame rates and scores.
+Against Google Chrome on the same Chromium version, so Blink and V8 are the same and the differences are everything around them. Measured with brwsr 0.4.0 on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; medians of 3 rounds of `bench/suite.py`. Lower is better, except frame rates and scores. The last column is brwsr's figure against Chrome's: −36% means 36% less than Chrome.
 
-| | brwsr | Chrome |
-|---|---|---|
-| Startup: launch to window | **0.23 s** | 0.36 s |
-| Startup: memory, one page open | **179 MB** | 229 MB |
-| Scrolling: frame rate | 165 fps | 165 fps |
-| Scrolling: frame commit to screen | **8.4–8.9 ms** | 12.1 ms |
-| Scrolling: CPU, power | 28%, 28.4 W | **17%, 21.1 W** |
-| 4K video at 60 fps: frames dropped, power | 0, 18.9 W | 0, **17.8 W** |
-| 40 tabs at rest: CPU | **2.9%** | 9.8% |
-| 20 popular sites loaded: memory (1) | **2.57 GB** | 2.77 GB |
-| Speedometer 3.1 | 23.3 ± 6.3 | **29.9 ± 7.6** |
-| MotionMark 1.3.1 (2) | 295 | **1684** |
+| | brwsr | Chrome | brwsr vs Chrome |
+|---|---|---|---|
+| Startup: launch to window | **0.23 s** | 0.36 s | −36% |
+| Startup: memory, one page open | **179 MB** | 229 MB | −22% |
+| Scrolling: frame rate | 165 fps | 165 fps | 0% |
+| Scrolling: frame commit to screen | **8.4–8.9 ms** | 12.1 ms | −31% to −26% |
+| Scrolling: CPU, power | 28%, 28.4 W | **17%, 21.1 W** | +65%, +35% |
+| 4K video at 60 fps: frames dropped, power | 0, 18.9 W | 0, **17.8 W** | 0, +6% |
+| 40 tabs at rest: CPU | **2.9%** | 9.8% | −70% |
+| 20 popular sites loaded: memory (1) | **2.57 GB** | 2.77 GB | −7% |
+| Speedometer 3.1 | 23.3 ± 6.3 | **29.9 ± 7.6** | −22% |
+| MotionMark 1.3.1 (2) | 295 | **1684** | −82% |
 
 1. brwsr blocks ads on them; Chrome ran without an ad blocker.
 2. brwsr draws a page at 30 fps while its frames change little, which saves power on small animations (Wikipedia's pulsing dot kept the GPU 20% busy at 165 Hz). MotionMark lowers its load as the frame rate drops, so its scenes shrink to almost nothing. Without that mode, brwsr scores 1260.
