@@ -1,5 +1,7 @@
 /target/
 /.cef/
+/.cef.new/
+/.cef.old/
 /bench/out/
 /dist/
 __pycache__/

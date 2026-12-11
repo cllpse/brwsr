@@ -9,6 +9,8 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 dir=$name-$version-x86_64
 out=dist/$dir
 
+./cef.sh
+
 # Source paths in the binary (panic messages) read ~/… and ./… instead of
 # this machine's. Its own target dir: other flags would rebuild target/release.
 RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \

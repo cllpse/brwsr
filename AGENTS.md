@@ -6,7 +6,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 
 - `./run.sh [--start-fullscreen] [url or search]...` builds a release build and runs it from `target/bundle-release`, beside links to the CEF runtime. `PROFILE=debug ./run.sh` builds a debug build.
 - One brwsr runs per profile: a second launch on the same profile hands its URLs to the running one (`cef_app::ProcessHandler`) and exits. So `./run.sh` while the installed brwsr is running only opens a tab there; quit it first, or give the dev build a throwaway profile (below).
-- The first build downloads CEF 158 (about 1.6 GB) into `.cef/` (`CEF_PATH` in `.cargo/config.toml`), outside `target/` so `cargo clean` keeps it.
+- `./run.sh` and `./package.sh` first run `./cef.sh`, which downloads CEF 158 (about 170 MB, 570 MB unpacked) into `.cef/` (`CEF_PATH` in `.cargo/config.toml`), outside `target/` so `cargo clean` keeps it. It's CEF built from source with the proprietary codecs (H.264, AAC, HEVC), released by [cllpse/brwsr-cef](https://github.com/cllpse/brwsr-cef): the official builds leave them out. `cef.sh` pins the version and the archive's SHA-256. A plain `cargo build` without `.cef/` downloads the official CEF instead, which plays none of them; `./cef.sh` replaces it.
 - The tests link libcef.so and find it in `target/bundle-release`, where `./run.sh` puts it: `LD_LIBRARY_PATH=target/bundle-release cargo test --release`. They and `cargo clippy --release --all-targets` are clean; keep them so. One ad block test needs the network and is ignored by default (add `adblock -- --ignored --nocapture`).
 - The profile is `~/.local/share/brwsr`: CEF's data, `history.json`, `bookmarks.json`, `downloads.json` and `settings.json`, and the sites' favicons in `favicons/`. For a throwaway one, set `XDG_DATA_HOME`; downloads go to `XDG_DOWNLOAD_DIR` in `$XDG_CONFIG_HOME/user-dirs.dirs` (link `fontconfig` into a throwaway `XDG_CONFIG_HOME` to keep the font).
 - The tree isn't formatted with `cargo fmt` as a whole: match the style around a change, and use rustfmt on new files.
@@ -45,6 +45,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/keys.rs` | GPUI key and mouse events to CEF's. |
 | `src/perf.rs` | The performance log (`BRWSR_PERF_LOG`): frames, latencies, GPUI's thread, and each kind of process's CPU, GPU and memory, sampled on a thread of its own. |
 | `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to draw external textures, report when something covers them, and copy part of each frame out (for the overlay); `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
+| `cef.sh` | CEF with the proprietary codecs, from cllpse/brwsr-cef's releases, into `.cef/`. |
 | `packaging/`, `package.sh` | The release: `.desktop` entry, `install.sh`, license notices. |
 | `bench/` | The benchmarks (see below). |
 
@@ -84,6 +85,12 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 2. `./package.sh` builds `dist/brwsr-<version>-x86_64.tar.zst` and its `.sha256`: the browser and the CEF runtime, stripped of debug symbols, built in `target/package` with this machine's paths left out, plus the `.desktop` entry, icon (`assets/brwsr.svg`), license notices and `install.sh`.
 3. Check it installs: extract it and run `install.sh` (close brwsr first).
 4. Commit "Release <version>", tag `v<version>`, push both, then `gh release create v<version> dist/brwsr-<version>-x86_64.tar.zst dist/brwsr-<version>-x86_64.tar.zst.sha256 --title "brwsr <version>"`, with notes as earlier releases': What's new, Install or update, Known limits.
+
+## Upgrading CEF
+
+1. Run brwsr-cef's *Build CEF* workflow for the new version (its `cef_version` input, or the file `CEF_VERSION`). It chains 5-hour jobs: 158.0.6 took 7½ hours from nothing, and the objects it caches for 90 days make a point release faster. It publishes a release tagged with the version.
+2. In `cef.sh`, set `version` to the release's tag and `sha256` to its `.tar.bz2`'s (the `.sha256` beside it).
+3. Update the `cef` crate in `Cargo.toml` to the same CEF version, and the README's mentions of it.
 
 ## Decisions
 

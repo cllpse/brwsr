@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 profile=${PROFILE:-release}
+./cef.sh
 if [ "$profile" = release ]; then cargo build --release --quiet; else cargo build --quiet; fi
 cef_dir=$(dirname "$(find -L .cef -name libcef.so | head -1)")
 bundle=target/bundle-$profile
