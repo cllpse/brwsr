@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="#install">Install</a> · <a href="#features">Features</a> · <a href="#settings">Settings</a> · <a href="#performance">Performance</a> · <a href="docs/how-it-works.md">How it works</a>
+  <a href="#install">Install</a> · <a href="#features">Features</a> · <a href="#privacy">Privacy</a> · <a href="#settings">Settings</a> · <a href="#performance">Performance</a> · <a href="docs/how-it-works.md">How it works</a>
 </p>
 
 ## Features
@@ -31,6 +31,9 @@ brwsr has the web platform of Chrome 158, but not Chrome's own UI. CEF draws pag
 
 - **Sign-in flows.** Google sign-in and "Sign in with…" or OAuth pop-ups open as tabs that report back to the page that opened them and close when done. Sessions and cookies last across restarts.
 - **Video and audio codecs.** H.264, HEVC and AAC, which the official CEF builds leave out, so MP4 video plays (Google Photos, Twitch). brwsr ships CEF built with them by [cllpse/brwsr-cef](https://github.com/cllpse/brwsr-cef). VP9, AV1 and Opus as well; VP9 decodes on the GPU, and 4K at 60 fps plays without dropped frames.
+- **DRM-protected media**, through Widevine as in Chrome on Linux. Chromium downloads the Widevine module from Google in its first minute, and it's in use from the next start.
+- **Printing**, through the desktop's print dialog.
+- **Passkeys** on a security key or a phone: Chromium's own passkey dialog opens as a window of its own. There's no passkey store on the computer itself.
 - **WebGL**, page fullscreen, several downloads at once, and text copied and pasted between pages and other apps.
 
 **Missing:**
@@ -40,6 +43,17 @@ brwsr has the web platform of Chrome 158, but not Chrome's own UI. CEF draws pag
 - Find in page, a DevTools window and private windows. Omarchy's private-window key (Super+Shift+Alt+B) opens an ordinary tab.
 - Copying images and files between pages and other apps; text works.
 - Ad blocking's scriptlets, `$redirect` and procedural filters, and turning blocking off for a site.
+
+## Privacy
+
+History, bookmarks, downloads and settings stay on your computer, in `~/.local/share/brwsr`. There's no account and no sync, and brwsr sends no usage statistics or crash reports. Sites' icons come from the sites themselves, when you visit them.
+
+Besides the pages you open, brwsr connects to:
+
+- **Google**, for searches from the Smart Search field and for the start page.
+- **The ad block lists' hosts** (`ublockorigin.github.io`, `easylist.to`, `pgl.yoyo.org`): brwsr checks every hour and downloads a list again when it expires, after a few days.
+- **Google's extension update service**, once a day, to keep Proton Pass up to date.
+- **Google, for Chromium's own services**, as Chrome does: Safe Browsing's lists of dangerous sites, component updates (Widevine, certificate revocation lists and similar data), the spell-check dictionary, the network time, and `www.google.com` at start.
 
 ## Settings
 
