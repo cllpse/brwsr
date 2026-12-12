@@ -99,6 +99,7 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 | Ctrl+Shift+Page Up, Page Down | Move the tab left, right |
 | Ctrl+L | Edit the address |
 | Ctrl+R, F5 | Reload |
+| Ctrl+Shift+R, Shift+F5, Ctrl+F5 | Reload without the cache |
 | Alt+Left, Alt+Right, or the mouse's side buttons | Back, forward |
 | Ctrl+D | Bookmark the page |
 | Ctrl+0 | Zoom back to the default (150% unless set) |

@@ -218,6 +218,7 @@ actions!(
         CloseTab,
         FocusAddress,
         Reload,
+        ForceReload,
         GoBack,
         GoForward,
         NextTab,
@@ -239,6 +240,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-l", FocusAddress, None),
         KeyBinding::new("ctrl-r", Reload, None),
         KeyBinding::new("f5", Reload, None),
+        // As in Chrome: reloads the page and all it uses from the network,
+        // not the cache.
+        KeyBinding::new("ctrl-shift-r", ForceReload, None),
+        KeyBinding::new("shift-f5", ForceReload, None),
+        KeyBinding::new("ctrl-f5", ForceReload, None),
         KeyBinding::new("alt-left", GoBack, None),
         KeyBinding::new("alt-right", GoForward, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -530,6 +536,9 @@ impl Render for BrowserWindow {
             .on_action(forward::<FocusAddress>(browser, Browser::focus_address))
             .on_action(forward::<Reload>(browser, |b, _, cx| {
                 b.with_active_view(cx, WebView::reload)
+            }))
+            .on_action(forward::<ForceReload>(browser, |b, _, cx| {
+                b.with_active_view(cx, WebView::force_reload)
             }))
             .on_action(forward::<GoBack>(browser, |b, _, cx| {
                 b.with_active_view(cx, WebView::go_back)

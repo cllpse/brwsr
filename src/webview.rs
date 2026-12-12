@@ -345,6 +345,14 @@ impl WebView {
         }
     }
 
+    /// Reloads the page without its cache: what it loads comes from the
+    /// network again, as after a change on the server.
+    pub fn force_reload(&self) {
+        if let Some(browser) = &self.browser {
+            browser.reload_ignore_cache();
+        }
+    }
+
     /// Puts the page back at the default zoom (`page_zoom`), as Chrome's
     /// Ctrl+0: Chromium forgets the zoom it saved for the site.
     pub fn reset_zoom(&self) {
