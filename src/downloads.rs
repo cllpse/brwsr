@@ -236,11 +236,42 @@ pub fn open(path: &Path) {
     xdg_open(path);
 }
 
-/// Opens the folder `path` is in.
-pub fn show(path: &Path) {
-    if let Some(folder) = path.parent() {
-        xdg_open(folder);
+/// Shows `paths` in the desktop's file manager, selected in their folder:
+/// the file manager's `org.freedesktop.FileManager1` service, which Omarchy's
+/// (Folio) and GNOME's provide. Without one, their folders open with the
+/// desktop's app for folders.
+pub fn show(paths: &[PathBuf]) {
+    let uris: Vec<String> = paths
+        .iter()
+        .filter_map(|path| url::Url::from_file_path(path).ok())
+        .map(|url| format!("'{}'", url.as_str().replace('\'', "%27")))
+        .collect();
+    if uris.is_empty() {
+        return;
     }
+    let paths = paths.to_vec();
+    // Off the caller's thread: the call waits for the file manager to start.
+    let _ = std::thread::Builder::new().name("brwsr-show".into()).spawn(move || {
+        let shown = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest=org.freedesktop.FileManager1",
+                "--object-path=/org/freedesktop/FileManager1",
+                "--method=org.freedesktop.FileManager1.ShowItems",
+                &format!("[{}]", uris.join(", ")),
+                "",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !shown.is_ok_and(|status| status.success()) {
+            let mut folders: Vec<&Path> = paths.iter().filter_map(|path| path.parent()).collect();
+            folders.dedup();
+            folders.into_iter().for_each(xdg_open);
+        }
+    });
 }
 
 fn xdg_open(path: &Path) {

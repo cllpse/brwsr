@@ -111,11 +111,7 @@ wrap_scheme_handler_factory! {
                     };
                     match url.path() {
                         "/open" => files().iter().for_each(|path| downloads::open(path)),
-                        "/show" => {
-                            let mut files = files();
-                            files.dedup_by(|a, b| a.parent() == b.parent());
-                            files.iter().for_each(|path| downloads::show(path));
-                        }
+                        "/show" => downloads::show(&files()),
                         "/cancel" => list.cancel(&ids),
                         "/remove" => list.remove(&ids),
                         _ => list.clear(),
@@ -717,7 +713,8 @@ update();
 
 const DOWNLOAD_BUTTONS: &str = r#"<span id="count"></span><button id="open" disabled>Open</button><button id="show" disabled>Show in folder</button><button id="cancel" disabled>Cancel</button><button id="remove" disabled>Remove</button><button id="clear" disabled>Clear</button>"#;
 
-/// Opening the selected downloads' files or their folder, cancelling them,
+/// Opening the selected downloads' files, showing them in the file manager
+/// (as clicking one does), cancelling them,
 /// removing them from the list, or clearing it (but for those going). The
 /// page follows their progress, and reloads when one starts or ends.
 const DOWNLOAD_ACTIONS: &str = r#"
@@ -748,7 +745,7 @@ clear.addEventListener('click', act('clear', true));
 for (const link of document.querySelectorAll('a.file')) {
   link.addEventListener('click', event => {
     event.preventDefault();
-    post('open', [link.closest('tr').dataset.key]);
+    post('show', [link.closest('tr').dataset.key]);
   });
 }
 document.addEventListener('keydown', event => {
