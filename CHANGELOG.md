@@ -6,7 +6,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 - **Restore last time's tabs.** After a restart, Ctrl+Shift+T reopens the tabs that were open when brwsr closed, once the tabs closed since the start are reopened, as in Chrome. They're saved as they change, so they also survive a crash.
 - **Continue where you left off**, a new setting (off by default): last time's tabs open as brwsr starts.
-- **A pacman repository**: install `brwsr-bin` with pacman and it updates with the rest of the system. Its recipe is in `packaging/aur`.
+- **A pacman package recipe**, `brwsr-bin`, in `packaging/aur`, to build with `makepkg -si`.
 
 ## 0.16.4 (12 December 2026)
 
