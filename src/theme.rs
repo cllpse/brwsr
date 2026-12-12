@@ -69,6 +69,10 @@ pub struct Look {
     pub accent: Hsla,
     /// The speaker on a tab playing sound: the theme's orange.
     pub sound: Hsla,
+    /// What holds an incognito window's tabs: the theme's text color, the
+    /// closest of its colors to the design's #2B2B2B, so dark under a light
+    /// theme and light under a dark one. Its mask is in the toolbar's color.
+    pub incognito: Hsla,
     pub font_family: SharedString,
     pub font_size: Pixels,
 }
@@ -98,11 +102,11 @@ fn apply(cx: &mut App) {
         theme.font_family = look.font_family.clone();
     });
     crate::pages::set_font(&look.font_family, crate::toolbar::text_size(&look));
+    crate::pages::set_accent(look.accent);
     cx.set_global(look);
     cx.refresh_windows();
 }
 
-    crate::pages::set_accent(look.accent);
 /// What the desktop's Omarchy theme says; empty without one.
 struct Omarchy {
     colors: Option<toml::Table>,
@@ -196,6 +200,7 @@ impl Omarchy {
             disabled,
             accent: color("accent", kit.ring),
             sound: color("orange", color("accent", kit.ring)),
+            incognito: text,
             font_family: self
                 .font_family
                 .clone()

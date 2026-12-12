@@ -90,16 +90,14 @@ const PILL_GAP: f32 = 20.;
 /// far out from it on all sides as the floating toolbar's padding, so that
 /// floating, the capsule is as tall as the toolbar; a mask leads it. Its
 /// sizes are the design's, 1.25 times, as the toolbar's are. The capsule is
-/// an outline, inset from its edges, and its width and inset are within the
-/// inset and the lead: floating, it doesn't trace the toolbar's own edge.
-/// The outline and its inset fill the inset, so the outline meets the pill.
+/// inset from that room, within the inset and the lead: floating, it
+/// doesn't reach the toolbar's own edge.
 const INCOGNITO_INSET: f32 = 8.;
-const INCOGNITO_OUTLINE: f32 = 3.;
-const INCOGNITO_OUTLINE_INSET: f32 = 5.;
-/// The space on either side of the mask, between the outline and the pill:
-/// what the lead leaves of the room before the pill, halved, so the mask is
-/// in the middle of it. Its glyph is centered in its box.
-const INCOGNITO_MASK_SPACE: f32 = (2. * INCOGNITO_LEAD - INCOGNITO_OUTLINE - INCOGNITO_OUTLINE_INSET) / 2.;
+const INCOGNITO_CAPSULE_INSET: f32 = 5.;
+/// The space on either side of the mask, between the capsule's edge and the
+/// pill: what the lead leaves of the room before the pill, halved, so the
+/// mask is in the middle of it. Its glyph is centered in its box.
+const INCOGNITO_MASK_SPACE: f32 = (2. * INCOGNITO_LEAD - INCOGNITO_CAPSULE_INSET) / 2.;
 const INCOGNITO_ICON: f32 = 30.;
 const INCOGNITO_LEAD: f32 = 15.;
 /// The room the capsule takes beyond the pill's.
@@ -3163,9 +3161,8 @@ impl Render for Browser {
                             .children(tabs),
                     )
                     .when(overflow > 0., |this| this.children(tab_fades(scroll, overflow, &look)));
-                // Incognito, the pill sits in a capsule outlined in the
-                // theme's text color, led by a mask in the same color: dark
-                // under a light theme, light under a dark one.
+                // Incognito, the pill sits in a capsule in the theme's text
+                // color, led by a mask in the toolbar's.
                 if crate::incognito::on() {
                     div()
                         .flex()
@@ -3173,13 +3170,12 @@ impl Render for Browser {
                         .min_w_0()
                         .items_center()
                         .gap(px(INCOGNITO_MASK_SPACE))
-                        .m(px(INCOGNITO_OUTLINE_INSET))
-                        .p(px(INCOGNITO_INSET - INCOGNITO_OUTLINE - INCOGNITO_OUTLINE_INSET))
+                        .m(px(INCOGNITO_CAPSULE_INSET))
+                        .p(px(INCOGNITO_INSET - INCOGNITO_CAPSULE_INSET))
                         .pl(px(INCOGNITO_MASK_SPACE))
-                        .rounded(px(toolbar::PILL_HEIGHT / 2. + INCOGNITO_INSET - INCOGNITO_OUTLINE_INSET))
-                        .border(px(INCOGNITO_OUTLINE))
-                        .border_color(look.text)
-                        .child(icon(Icon::Incognito, INCOGNITO_ICON).text_color(look.text))
+                        .rounded(px(toolbar::PILL_HEIGHT / 2. + INCOGNITO_INSET - INCOGNITO_CAPSULE_INSET))
+                        .bg(look.incognito)
+                        .child(icon(Icon::Incognito, INCOGNITO_ICON).text_color(look.bar))
                         .child(tabs)
                         .into_any_element()
                 } else {

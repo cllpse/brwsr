@@ -4,6 +4,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 ## Unreleased
 
+- An incognito window's tabs sit in a capsule of the theme's text color, its mask in the toolbar's.
 - The selected rows of the history, bookmarks and downloads pages are in the theme's accent.
 
 ## 0.16.7 (12 December 2026)
