@@ -102,6 +102,7 @@ fn apply(cx: &mut App) {
     cx.refresh_windows();
 }
 
+    crate::pages::set_accent(look.accent);
 /// What the desktop's Omarchy theme says; empty without one.
 struct Omarchy {
     colors: Option<toml::Table>,

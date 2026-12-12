@@ -34,6 +34,30 @@ pub fn set_font(family: &str, size: gpui_kit::Pixels) {
         Some((family, size / gpui_kit::px(1.)));
 }
 
+/// The pages' accent, the toolbar's (the theme's `accent`), as CSS.
+static ACCENT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Sets the pages' accent, for the selected rows, to the toolbar's.
+pub fn set_accent(accent: gpui_kit::Hsla) {
+    let rgba = gpui_kit::Rgba::from(accent);
+    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+    *ACCENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(format!(
+        "rgb({} {} {})",
+        channel(rgba.r),
+        channel(rgba.g),
+        channel(rgba.b)
+    ));
+}
+
+/// The pages' accent: the toolbar's, or else the blue they had before.
+fn accent_css() -> String {
+    ACCENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_else(|| "#3d7eff".into())
+}
+
 /// The pages' root font: the toolbar's, or else the system's UI font.
 fn font_css() -> String {
     match &*FONT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) {
@@ -605,6 +629,7 @@ fn table(columns: &[Column], rows: &[Row], empty: &str) -> String {
 fn page_html(title: &str, content: &str, actions: Option<(&str, &str)>) -> String {
     let title = escape(title);
     let font = font_css();
+    let accent = accent_css();
     let (buttons, script) = match actions {
         Some((buttons, script)) => (buttons, [SELECTION, script].concat()),
         None => ("", String::new()),
@@ -612,7 +637,7 @@ fn page_html(title: &str, content: &str, actions: Option<(&str, &str)>) -> Strin
     format!(
         r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>{title}</title>
-<style>:root {{ font: {font}; }}{STYLE}</style></head>
+<style>:root {{ font: {font}; --accent: {accent}; }}{STYLE}</style></head>
 <body>
 <header><h1>{title}</h1>{buttons}</header>
 {content}
@@ -637,8 +662,8 @@ td.text { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; }
 .number { text-align: right; }
 .pick { width: 1px; padding-right: 0; }
 tbody tr { cursor: default; }
-tbody tr:hover { background: #8881; }
-tbody tr.selected { background: #3d7eff2e; }
+tbody tr:hover { background: rgb(136 136 136 / 8%); }
+tbody tr.selected { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 tbody tr.fixed { opacity: 0.7; }
 table.off tbody, tr.off { opacity: 0.6; }
 td.wrap { white-space: normal; }
