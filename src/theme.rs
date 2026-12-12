@@ -41,6 +41,9 @@ const DARK_HOVER: f32 = 0.07;
 /// on-surface at 38%).
 const DIVIDER: f32 = 0.2;
 const DISABLED: f32 = 0.38;
+/// How far a light incognito pill's active tab goes toward the brightest
+/// text, under a dark theme.
+const INCOGNITO_LIGHT_TAB: f32 = 0.6;
 
 /// A theme switch writes many files; apply once they have settled.
 const SETTLE: Duration = Duration::from_millis(250);
@@ -69,15 +72,46 @@ pub struct Look {
     pub accent: Hsla,
     /// The speaker on a tab playing sound: the theme's orange.
     pub sound: Hsla,
-    /// What holds an incognito window's tabs: the theme's text color, the
+    /// An incognito window's tabs' pill: the theme's text color, the
     /// closest of its colors to the design's #2B2B2B, so dark under a light
-    /// theme and light under a dark one. Its mask is in the toolbar's color.
+    /// theme and light under a dark one. See [`Look::incognito_tabs`].
     pub incognito: Hsla,
     pub font_family: SharedString,
     pub font_size: Pixels,
 }
 
 impl Global for Look {}
+
+impl Look {
+    /// The look of an incognito window's tabs, on their pill in
+    /// [`Look::incognito`]: the toolbar's and the text's colors swapped,
+    /// with the surfaces and states mixed as a theme of the pill's mode
+    /// mixes them, so the titles read on it and the active tab is raised
+    /// from it, lighter on a dark pill.
+    pub fn incognito_tabs(&self) -> Look {
+        let pill = self.incognito;
+        let (text, text_strong) = (self.bar, self.bar);
+        let mix = |base: Hsla, amount: f32| base.blend(text.opacity(amount));
+        let tab = if pill.l < 0.5 {
+            mix(pill, DARK_TAB - DARK_PILL)
+        } else {
+            // A light pill's raised tab is lighter still, toward the
+            // theme's brightest text, as a light theme's tab is.
+            pill.blend(self.text_strong.opacity(INCOGNITO_LIGHT_TAB))
+        };
+        Look {
+            bar: self.bar,
+            pill,
+            tab,
+            hover: mix(pill, DARK_HOVER),
+            separator: mix(pill, DIVIDER),
+            text,
+            text_strong,
+            disabled: mix(pill, DISABLED),
+            ..self.clone()
+        }
+    }
+}
 
 /// Applies the Omarchy theme, and again whenever it or the font changes.
 pub fn init(cx: &mut App) {

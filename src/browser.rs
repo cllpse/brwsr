@@ -86,22 +86,13 @@ const SEPARATOR_HEIGHT: f32 = 22.;
 /// Between the window's edges and the pills, and between pills.
 const TOOLBAR_PADDING: f32 = 10.;
 const PILL_GAP: f32 = 20.;
-/// An incognito window's tabs pill sits in a capsule (see incognito.rs), as
-/// far out from it on all sides as the floating toolbar's padding, so that
-/// floating, the capsule is as tall as the toolbar; a mask leads it. Its
-/// sizes are the design's, 1.25 times, as the toolbar's are. The capsule is
-/// inset from that room, within the inset and the lead: floating, it
-/// doesn't reach the toolbar's own edge.
-const INCOGNITO_INSET: f32 = 8.;
-const INCOGNITO_CAPSULE_INSET: f32 = 5.;
-/// The space on either side of the mask, between the capsule's edge and the
-/// pill: what the lead leaves of the room before the pill, halved, so the
-/// mask is in the middle of it. Its glyph is centered in its box.
-const INCOGNITO_MASK_SPACE: f32 = (2. * INCOGNITO_LEAD - INCOGNITO_CAPSULE_INSET) / 2.;
+/// An incognito window's tabs' pill is in `Look::incognito`, and a mask
+/// leads its tabs, as far from the pill's edge as from the first tab, at the
+/// design's size, 1.25 times, as the toolbar's are.
 const INCOGNITO_ICON: f32 = 30.;
 const INCOGNITO_LEAD: f32 = 15.;
-/// The room the capsule takes beyond the pill's.
-const INCOGNITO_ROOM: f32 = 2. * INCOGNITO_LEAD + INCOGNITO_ICON + INCOGNITO_INSET;
+/// The room the mask takes in the pill, before the tabs.
+const INCOGNITO_ROOM: f32 = INCOGNITO_LEAD - TAB_INSET + INCOGNITO_ICON + INCOGNITO_LEAD;
 
 /// Floating over the page, the toolbar is this far from the window's bottom
 /// or top edge, and this share of the window's width in from each side.
@@ -2843,7 +2834,9 @@ impl Render for DraggedTab {
 /// coming in as they scroll away from it. Around the pill, the toolbar's
 /// color covers the square corners the pill clips to, where a tab scrolled
 /// under an end would show outside its curve.
-fn tab_fades(scroll: f32, overflow: f32, look: &Look) -> Vec<Div> {
+/// `lead`: the room before the tabs in the pill (an incognito window's
+/// mask), which the fade at the start leaves clear.
+fn tab_fades(scroll: f32, overflow: f32, lead: f32, look: &Look) -> Vec<Div> {
     let radius = toolbar::PILL_HEIGHT / 2.;
     // Solid over the pill's padding, then fading.
     let solid = TAB_INSET / TABS_FADE;
@@ -2858,8 +2851,8 @@ fn tab_fades(scroll: f32, overflow: f32, look: &Look) -> Vec<Div> {
     };
     vec![
         end(scroll / TABS_FADE)
-            .left_0()
-            .rounded_l(px(radius))
+            .left(px(lead))
+            .when(lead == 0., |this| this.rounded_l(px(radius)))
             .bg(linear_gradient(90., linear_color_stop(pill, solid), linear_color_stop(clear, 1.))),
         end((overflow - scroll) / TABS_FADE)
             .right_0()
@@ -2924,6 +2917,9 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _render = crate::perf::time(crate::perf::Section::Render);
         let look = cx.global::<Look>().clone();
+        // An incognito window's tabs are on a pill of their own color.
+        let incognito = crate::incognito::on();
+        let tab_look = if incognito { look.incognito_tabs() } else { look.clone() };
         // The tab in front has been seen, however it got there: tabs opened
         // together are each made active in turn, without being drawn.
         if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -3005,7 +3001,7 @@ impl Render for Browser {
         for ix in 0..self.tabs.len() {
             let id = self.tabs[ix].id;
             if ix > 0 {
-                tabs.push(tab_gap(self.active, self.hovered_tab, ix - 1, ix, &look).into_any_element());
+                tabs.push(tab_gap(self.active, self.hovered_tab, ix - 1, ix, &tab_look).into_any_element());
                 tabs_room += TAB_GAP;
             }
             let space = self.tab_widths.closing_before(Some(id), now);
@@ -3016,12 +3012,12 @@ impl Render for Browser {
             tabs.push(if ix == self.active {
                 let hovered = self.active_hovered || self.grab_hovered;
                 let controls = self.fades.opacity(id | ACTIVE_CONTROLS, hovered, now);
-                self.render_active_tab(width, controls, shown, &look, window, cx)
+                self.render_active_tab(width, controls, shown, &tab_look, window, cx)
             } else {
                 // Narrow tabs have no close button.
                 let hovered = shown.close_tab && self.hovered_tab == Some(ix) && width >= tab_widths::TITLED_MIN;
                 let close = self.fades.opacity(id, hovered, now);
-                self.render_tab(ix, width, close, &look, cx)
+                self.render_tab(ix, width, close, &tab_look, cx)
             });
         }
         let space = self.tab_widths.closing_before(None, now);
@@ -3119,9 +3115,10 @@ impl Render for Browser {
                 )
             })
             .child({
-                let tabs = pill()
+                let lead = if incognito { INCOGNITO_ROOM } else { 0. };
+                pill()
                     .id("tabs")
-                    .bg(look.pill)
+                    .bg(tab_look.pill)
                     .flex_1()
                     .min_w_0()
                     .p(px(TAB_INSET))
@@ -3151,6 +3148,16 @@ impl Render for Browser {
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         this.scroll_tabs(event, cx)
                     }))
+                    // Incognito, a mask leads the tabs.
+                    .when(incognito, |this| {
+                        this.child(
+                            icon(Icon::Incognito, INCOGNITO_ICON)
+                                .flex_none()
+                                .ml(px(INCOGNITO_LEAD - TAB_INSET))
+                                .mr(px(INCOGNITO_LEAD))
+                                .text_color(tab_look.text),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -3160,27 +3167,7 @@ impl Render for Browser {
                             .ml(px(-scroll))
                             .children(tabs),
                     )
-                    .when(overflow > 0., |this| this.children(tab_fades(scroll, overflow, &look)));
-                // Incognito, the pill sits in a capsule in the theme's text
-                // color, led by a mask in the toolbar's.
-                if crate::incognito::on() {
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(INCOGNITO_MASK_SPACE))
-                        .m(px(INCOGNITO_CAPSULE_INSET))
-                        .p(px(INCOGNITO_INSET - INCOGNITO_CAPSULE_INSET))
-                        .pl(px(INCOGNITO_MASK_SPACE))
-                        .rounded(px(toolbar::PILL_HEIGHT / 2. + INCOGNITO_INSET - INCOGNITO_CAPSULE_INSET))
-                        .bg(look.incognito)
-                        .child(icon(Icon::Incognito, INCOGNITO_ICON).text_color(look.bar))
-                        .child(tabs)
-                        .into_any_element()
-                } else {
-                    tabs.into_any_element()
-                }
+                    .when(overflow > 0., |this| this.children(tab_fades(scroll, overflow, lead, &tab_look)))
             })
             .child(
                 pill()
