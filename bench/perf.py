@@ -8,9 +8,6 @@ $XDG_STATE_HOME). Several files are summarized together. --host keeps only
 the seconds when that site was in front; --toolbar only those with the
 toolbar placed so (as in the context). --json prints the summary as JSON.
 
-Logs from before 0.15, when pages were drawn off screen, have frame timing
-and latency figures this doesn't read: bench/old.perf.py does.
-
 The report splits the time by what the browser was doing, from each
 sample's input and context: scrolling, other input, loading, playing sound,
 animating (frames without input), and idle (none of these). The costs that

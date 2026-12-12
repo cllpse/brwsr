@@ -3,15 +3,15 @@
 //!
 //! Chromium takes a wake lock while a video plays (Blink's
 //! `VideoWakeLock`), and Chrome hands it to the compositor as an idle
-//! inhibitor on the window showing the video. Off screen, as here, Chromium
-//! has no window to put one on: the lock reaches only the desktop's D-Bus
-//! screensaver, which keeps the display awake but names no window. So a
+//! inhibitor on the window showing the video. A
 //! script in every frame applies Blink's rule and reports through the
 //! console, as the sound watcher's does (`audio.rs`), and the window holds an
 //! inhibitor while its tab in front has a frame whose video counts
 //! (`subsurface::KeepAwake`). The compositor then shows the window as
 //! keeping the display awake (Hyprland's `inhibitingIdle`), as it shows
-//! Chrome's, and window rules that read that work for brwsr too.
+//! Chrome's, and window rules that read that work for brwsr too. Chromium,
+//! drawing into the window, holds an inhibitor of its own for a playing
+//! video as well (see docs/how-it-works.md), so this may be redundant.
 //!
 //! Blink's rule (`VideoWakeLock::ShouldBeActive`): a `<video>` that plays,
 //! on a visible page, and is either audible or else over 75% in view and

@@ -1,7 +1,5 @@
 //! Chromium draws each page itself, straight into a subsurface of the
-//! window. Before 0.15, it drew off screen into buffers brwsr then showed;
-//! that path is gone (its files are kept as `src/old.*.rs`, see
-//! `src/OLD.md`). It needs CEF
+//! window. It needs CEF
 //! built with the Wayland embedding of chromiumembedded/cef#2804 (open pull
 //! requests #4233, #4391 to #4393) and brwsr's own patch on top, which
 //! cllpse/brwsr-cef's `wayland-embed` branch builds and cef.sh fetches.
@@ -38,8 +36,8 @@
 //!   the share of the page each frame changed (`frame_share`), which the
 //!   performance log counts.
 //!
-//! Not handled: the page's corners under Hyprland's rounding, which off
-//! screen brwsr drew itself (`old.corners.rs`), and when frames reach the
+//! Not handled: the page's corners under Hyprland's rounding, and when
+//! frames reach the
 //! screen, which Chromium alone sees: the performance log counts frames
 //! drawn, not shown.
 //!
