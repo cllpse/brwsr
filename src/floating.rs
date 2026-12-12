@@ -7,7 +7,9 @@
 //!   stays there: a script in each page's main frame ([`dodge_script`])
 //!   finds what the page keeps under the toolbar and reports how far up it
 //!   reaches, through the console as `audio.rs`'s does. At the top, pages
-//!   make room for it instead (`top.rs`).
+//!   make room for it instead (`top.rs`). Small instead of rising
+//!   (`Toggle::Shrink`), it stays put and turns small, as small until used,
+//!   while there's something there.
 //! - Hidden while reading (`settings::Show::Hide`): [`Hiding`] follows the
 //!   reader's input in the page, as mobile browsers do. Moving down the page
 //!   or typing in it hides the toolbar; moving back up, or pointing at the

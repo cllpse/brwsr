@@ -22,12 +22,20 @@
 //!   sign-in opens, from the menu it shows in login fields; the signed-in
 //!   session then comes back to it from Proton's page by message.
 //!
-//! `BRWSR_NO_EXTENSIONS=1` turns this off.
+//! The settings page turns Proton Pass on and off (`Toggle::ProtonPass`); it's
+//! off by default. Turned on, it's installed at once, and used from the next
+//! start. Turned
+//! off, it's no longer updated, and the next start doesn't load it and
+//! removes its files: while Chromium runs it, it still reads them.
+//!
+//! `BRWSR_NO_EXTENSIONS=1` turns all this off.
 
 use sha2::{Digest as _, Sha256};
+use crate::settings::{self, Toggle};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime},
 };
 
@@ -45,10 +53,22 @@ const TABS_SCRIPT: &str = include_str!("extensions/tabs.js");
 const TABS_SCRIPT_NAME: &str = "brwsr-tabs.js";
 
 /// The newest installed version of each extension, to load. Removes older
-/// versions and unfinished installs: nothing uses them before Chromium
-/// starts.
+/// versions and unfinished installs, and the extension itself where it's
+/// turned off: nothing uses them before Chromium starts.
 pub fn installed() -> Vec<PathBuf> {
     if !enabled() {
+        return Vec::new();
+    }
+    if !wanted() {
+        for (id, name) in EXTENSIONS {
+            let dir = root().join(id);
+            match fs::remove_dir_all(&dir) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    eprintln!("brwsr: can't remove {name}: {error}");
+                }
+                _ => {}
+            }
+        }
         return Vec::new();
     }
     EXTENSIONS
@@ -64,30 +84,43 @@ pub fn installed() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Installs missing extensions and updates the others, in the background.
+/// Whether the updater runs (see `start`).
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Installs missing extensions and updates the others, in the background,
+/// while they're turned on. Called as brwsr starts, and again as they're
+/// turned on, which installs them at once if the updater wasn't running.
 pub fn start() {
-    if !enabled() {
+    if !enabled() || !wanted() || STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
     let spawned = std::thread::Builder::new()
         .name("extensions".into())
         .spawn(|| {
             loop {
-                for (id, name) in EXTENSIONS {
-                    if let Err(error) = keep_up_to_date(id) {
-                        eprintln!("brwsr: can't install or update {name}: {error}");
+                if wanted() {
+                    for (id, name) in EXTENSIONS {
+                        if let Err(error) = keep_up_to_date(id) {
+                            eprintln!("brwsr: can't install or update {name}: {error}");
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_secs(60 * 60));
             }
         });
     if let Err(error) = spawned {
+        STARTED.store(false, Ordering::Relaxed);
         eprintln!("brwsr: can't start the extension updater: {error}");
     }
 }
 
 fn enabled() -> bool {
     std::env::var_os("BRWSR_NO_EXTENSIONS").is_none()
+}
+
+/// Whether the settings have Proton Pass on.
+fn wanted() -> bool {
+    settings::lock().is_on(Toggle::ProtonPass)
 }
 
 fn root() -> PathBuf {

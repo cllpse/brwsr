@@ -1,6 +1,7 @@
 //! Settings, kept in `<data>/settings.json` and changed at brwsr://settings
 //! (see `pages.rs`): where the toolbar is, whether it's displayed on top of
-//! the page and how it shows there, and which of its buttons show.
+//! the page and how it shows there, which of its buttons show, the pages'
+//! zoom, and whether Proton Pass is installed (see `extensions.rs`).
 //!
 //! What's saved is the buttons hidden, so a button added later shows until
 //! hidden. The settings button itself always shows: it's the way back to
@@ -71,15 +72,24 @@ pub enum Toggle {
     /// The toolbar displayed on top of the page, floating over it, rather
     /// than spanning the window above or below it (see `floating.rs`).
     OnTop,
+    /// Displayed on top at the bottom, the toolbar turns small, as small
+    /// until used, where the page keeps something under it, rather than
+    /// rising above it (see `floating.rs`).
+    Shrink,
+    /// Proton Pass installed, kept up to date and loaded (see
+    /// `extensions.rs`). Off unless turned on.
+    ProtonPass,
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 1] = [Toggle::OnTop];
+    pub const ALL: [Toggle; 3] = [Toggle::OnTop, Toggle::Shrink, Toggle::ProtonPass];
 
     /// Its name in the settings page's requests.
     pub fn key(self) -> &'static str {
         match self {
             Toggle::OnTop => "on-top",
+            Toggle::Shrink => "shrink",
+            Toggle::ProtonPass => "proton-pass",
         }
     }
 
@@ -87,6 +97,14 @@ impl Toggle {
         Toggle::ALL.into_iter().find(|toggle| toggle.key() == key)
     }
 }
+
+/// The zooms pages can open at, in percent, in the order the settings page
+/// lists them (see `webview::page_zoom`).
+pub const ZOOMS: [u32; 5] = [100, 110, 125, 150, 200];
+
+/// Pages' zoom unless set: as in Chrome with its default zoom at 150%, which
+/// suits a 4K display at Hyprland's scale 1.
+pub const DEFAULT_ZOOM: u32 = 150;
 
 /// Where the toolbar is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -166,6 +184,18 @@ struct Saved {
     /// The hidden buttons' keys. Unknown ones (from a later version) are
     /// kept.
     hidden: Vec<String>,
+    /// Whether Proton Pass is installed: off unless turned on, files from
+    /// 0.15 and before included, which don't have it (it was installed
+    /// always then).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proton_pass: Option<bool>,
+    /// Whether the toolbar turns small rather than rising (`Toggle::Shrink`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    shrink: bool,
+    /// Pages' zoom in percent, one of `ZOOMS`; another (from a later
+    /// version, or none) is `DEFAULT_ZOOM`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zoom: Option<u32>,
 }
 
 pub struct Settings {
@@ -198,6 +228,8 @@ impl Settings {
                 // was below the page, and never at the top.
                 self.saved.toolbar_at_bottom && self.saved.bottom != "below"
             }),
+            Toggle::Shrink => self.saved.shrink,
+            Toggle::ProtonPass => self.saved.proton_pass.unwrap_or(false),
         }
     }
 
@@ -215,9 +247,29 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Pages' zoom, in percent: one of `ZOOMS`.
+    pub fn zoom(&self) -> u32 {
+        self.saved.zoom.filter(|zoom| ZOOMS.contains(zoom)).unwrap_or(DEFAULT_ZOOM)
+    }
+
+    /// Sets pages' zoom, from the next start (see `webview::page_zoom`).
+    pub fn set_zoom(&mut self, zoom: u32) {
+        if !ZOOMS.contains(&zoom) || zoom == self.zoom() && self.saved.zoom.is_some() {
+            return;
+        }
+        self.saved.zoom = Some(zoom);
+        self.save();
+    }
+
     /// Whether the toolbar floats over the page.
     pub fn floats(&self) -> bool {
         self.is_on(Toggle::OnTop)
+    }
+
+    /// Whether the toolbar, floating at the bottom, turns small rather than
+    /// rising above what the page keeps under it.
+    pub fn shrinks(&self) -> bool {
+        self.floats() && self.position() == Position::Bottom && self.is_on(Toggle::Shrink)
     }
 
     /// The toolbar's place for the performance log: `top` and `below` while
@@ -242,9 +294,13 @@ impl Settings {
         if on == self.is_on(toggle) {
             return;
         }
-        self.settle();
         match toggle {
-            Toggle::OnTop => self.saved.on_top = Some(on),
+            Toggle::OnTop => {
+                self.settle();
+                self.saved.on_top = Some(on);
+            }
+            Toggle::Shrink => self.saved.shrink = on,
+            Toggle::ProtonPass => self.saved.proton_pass = Some(on),
         }
         self.save();
     }
@@ -380,5 +436,49 @@ mod tests {
         let settings = Settings { saved, persist: false };
         assert!(!settings.shown(Button::Back));
         assert!(settings.shown(Button::Forward));
+    }
+
+    #[test]
+    fn zooms_to_150_until_set() {
+        let mut settings = Settings::in_memory();
+        assert_eq!(settings.zoom(), DEFAULT_ZOOM);
+        settings.set_zoom(125);
+        assert_eq!(settings.zoom(), 125);
+        // Only the zooms offered.
+        settings.set_zoom(130);
+        assert_eq!(settings.zoom(), 125);
+        // One from a later version isn't kept as is.
+        let saved: Saved = serde_json::from_str(r#"{"zoom": 175}"#).unwrap();
+        assert_eq!(Settings { saved, persist: false }.zoom(), DEFAULT_ZOOM);
+    }
+
+    #[test]
+    fn shrinks_only_floating_at_the_bottom() {
+        let mut settings = Settings::in_memory();
+        settings.set(Toggle::Shrink, true);
+        assert!(settings.is_on(Toggle::Shrink) && !settings.shrinks());
+        settings.set(Toggle::OnTop, true);
+        assert!(!settings.shrinks());
+        settings.set_position(Position::Bottom);
+        assert!(settings.shrinks());
+        let json = serde_json::to_string(&settings.saved).unwrap();
+        assert!(json.contains(r#""shrink":true"#), "{json}");
+    }
+
+    #[test]
+    fn has_no_proton_pass_until_turned_on() {
+        assert!(!Settings::in_memory().is_on(Toggle::ProtonPass));
+        // Files from 0.15 and before don't say either, though it was
+        // installed always then.
+        let saved: Saved = serde_json::from_str(r#"{"toolbar_at_bottom": true}"#).unwrap();
+        let mut settings = Settings { saved, persist: false };
+        assert!(!settings.is_on(Toggle::ProtonPass));
+        settings.set(Toggle::ProtonPass, true);
+        assert!(settings.is_on(Toggle::ProtonPass));
+        // Unlike the toolbar's toggle, it leaves the toolbar's settings be.
+        assert!(settings.saved.on_top.is_none());
+        let json = serde_json::to_string(&settings.saved).unwrap();
+        assert!(json.contains(r#""proton_pass":true"#), "{json}");
+        assert_eq!(Toggle::from_key("proton-pass"), Some(Toggle::ProtonPass));
     }
 }

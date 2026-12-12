@@ -26,7 +26,7 @@ pub const SETTINGS_URL: &str = "brwsr://settings/";
 static FONT: Mutex<Option<(String, f32)>> = Mutex::new(None);
 
 /// Sets the pages' font to the toolbar's: the system's UI font, at the tabs'
-/// text size. Like every page, they're zoomed to 150% from there.
+/// text size. Like every page, they're zoomed to the settings' zoom from there.
 pub fn set_font(family: &str, size: gpui_kit::Pixels) {
     // A family name goes in quotes in the page's CSS.
     let family = family.chars().filter(|c| !"\\\"'<>{};".contains(*c)).collect();
@@ -123,6 +123,7 @@ wrap_scheme_handler_factory! {
                     ("text/plain", "ok".into())
                 }
                 ("settings", "/set") if post => {
+                    let install = values("on").iter().any(|key| key == Toggle::ProtonPass.key());
                     let mut settings = settings::lock();
                     for (shown, name) in [(true, "show"), (false, "hide")] {
                         for button in values(name).iter().filter_map(|key| Button::from_key(key)) {
@@ -139,6 +140,14 @@ wrap_scheme_handler_factory! {
                     }
                     if let Some(show) = values("show").iter().find_map(|key| Show::from_key(key)) {
                         settings.set_show(show);
+                    }
+                    if let Some(zoom) = values("zoom").iter().find_map(|key| key.parse().ok()) {
+                        settings.set_zoom(zoom);
+                    }
+                    // Turned on: installed at once. It reads the settings.
+                    drop(settings);
+                    if install {
+                        crate::extensions::start();
                     }
                     ("text/plain", "ok".into())
                 }
@@ -379,22 +388,24 @@ fn settings_page(settings: &Settings) -> String {
         .chain([row(None, "Settings", "Right", "Opens this page. Always shown.")])
         .collect();
     let content = format!(
-        r#"<h2>Toolbar</h2>{}<h2>Position</h2>{}<h2>While displayed on top</h2>{}<h2>Toolbar buttons</h2>{}"#,
-        toggles(settings),
+        r#"<h2>Toolbar</h2>{}<h2>Position</h2>{}<h2>While displayed on top</h2>{}<h2>Toolbar buttons</h2>{}<h2>Zoom</h2>{}<h2>Extensions</h2>{}"#,
+        toggles(settings, &[Toggle::OnTop, Toggle::Shrink]),
         position_choices(settings),
         show_choices(settings),
-        table(SETTINGS_COLUMNS, &rows, "")
+        table(SETTINGS_COLUMNS, &rows, ""),
+        zoom_choices(settings),
+        toggles(settings, &[Toggle::ProtonPass]),
     );
     page_html("Settings", &content, Some((SETTINGS_BUTTONS, SETTINGS_ACTIONS)))
 }
 
-/// The settings other than buttons, a row each, checked where on. Rows are
+/// Settings other than buttons, a row each, checked where on. Rows are
 /// classed `toggle`, apart from the buttons' selection.
-fn toggles(settings: &Settings) -> String {
+fn toggles(settings: &Settings, list: &[Toggle]) -> String {
     let mut html = String::from(
         r#"<table><thead><tr><th class="pick"></th><th>Setting</th><th>Does</th></tr></thead><tbody>"#,
     );
-    for toggle in Toggle::ALL {
+    for &toggle in list {
         let (name, does) = match toggle {
             // No cost to name since 0.11.0: floating over the page, the
             // toolbar is shown above it in a subsurface of its own
@@ -407,11 +418,22 @@ fn toggles(settings: &Settings) -> String {
                 "Display on top",
                 "Floats the toolbar over the page, which scrolls under it. At the top, pages make room for it. At the bottom, it rises above what stays at the bottom of the page under it, such as a cookie banner or a message field.",
             ),
+            Toggle::Shrink => (
+                "Small instead of rising",
+                "At the bottom, the toolbar turns small, showing just the site, where the page keeps something under it, rather than rising above it. Full again when pointed at or its field is focused.",
+            ),
+            // Chromium loads extensions only as it starts (extensions.rs).
+            Toggle::ProtonPass => (
+                "Proton Pass",
+                "Installs Proton Pass from the Chrome Web Store, for password autofill, and keeps it up to date. Off by default; turned off, it's removed. Takes effect when brwsr starts again.",
+            ),
         };
         let _ = write!(
             html,
-            r#"<tr data-key="{}" class="toggle"><td class="pick"><input type="checkbox" aria-label="On"{}></td><td>{}</td><td class="wrap">{}</td></tr>"#,
+            r#"<tr data-key="{}" class="toggle{}"><td class="pick"><input type="checkbox" aria-label="On"{}></td><td>{}</td><td class="wrap">{}</td></tr>"#,
             toggle.key(),
+            // Only on top: dimmed while it isn't, as "While displayed on top".
+            if toggle == Toggle::Shrink && !settings.is_on(Toggle::OnTop) { " off" } else { "" },
             if settings.is_on(toggle) { " checked" } else { "" },
             escape(name),
             escape(does),
@@ -452,6 +474,26 @@ fn position_choices(settings: &Settings) -> String {
         (position.key(), label, does, position == settings.position())
     });
     choices("position", "position", false, &rows)
+}
+
+/// Pages' zoom (see `webview::page_zoom`), from the next start.
+fn zoom_choices(settings: &Settings) -> String {
+    let rows: Vec<(String, String, String)> = settings::ZOOMS
+        .iter()
+        .map(|&zoom| {
+            let does = match zoom {
+                settings::DEFAULT_ZOOM => "Pages open at this size unless set. Takes effect when brwsr starts again.",
+                _ => "Takes effect when brwsr starts again.",
+            };
+            (zoom.to_string(), format!("{zoom}%"), does.to_string())
+        })
+        .collect();
+    let rows: Vec<_> = rows
+        .iter()
+        .zip(settings::ZOOMS)
+        .map(|((key, label, does), zoom)| (key.as_str(), label.as_str(), does.as_str(), zoom == settings.zoom()))
+        .collect();
+    choices("zoom", "zoom", false, &rows)
 }
 
 /// How the toolbar shows while displayed on top of the page; dimmed while
@@ -593,7 +635,7 @@ tbody tr { cursor: default; }
 tbody tr:hover { background: #8881; }
 tbody tr.selected { background: #3d7eff2e; }
 tbody tr.fixed { opacity: 0.7; }
-table.off tbody { opacity: 0.6; }
+table.off tbody, tr.off { opacity: 0.6; }
 td.wrap { white-space: normal; }
 a { color: inherit; }
 .empty { padding: 0 16px; opacity: 0.7; }
@@ -750,6 +792,7 @@ for (const row of document.querySelectorAll('tr.toggle')) {
     set([row], 'on', 'off');
     if (row.dataset.key === 'on-top') {
       document.getElementById('show').classList.toggle('off', !box.checked);
+      document.querySelector('tr[data-key="shrink"]').classList.toggle('off', !box.checked);
     }
   });
 }

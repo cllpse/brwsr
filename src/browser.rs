@@ -395,9 +395,15 @@ impl Render for BrowserWindow {
         if context_menu.is_none() {
             self.menu_overlay.hide();
         }
-        let (at_bottom, floats, show, place) = {
+        let (at_bottom, floats, show, place, shrinks) = {
             let settings = settings::lock();
-            (settings.position() == Position::Bottom, settings.floats(), settings.show(), settings.toolbar_key())
+            (
+                settings.position() == Position::Bottom,
+                settings.floats(),
+                settings.show(),
+                settings.toolbar_key(),
+                settings.shrinks(),
+            )
         };
         let toolbar = (!page_fullscreen).then(|| {
             browser.clone().cached(
@@ -433,7 +439,13 @@ impl Render for BrowserWindow {
             // coming back as a window closes and opens; at the bottom, above
             // what the page keeps under it, as a window moves; else its
             // place.
-            let lift = if at_bottom { page.as_ref().map_or(0., |page| page.read(cx).lift()) / scale } else { 0. };
+            // Small instead of rising (`Toggle::Shrink`), it stays at its
+            // place, and the toolbar view turns small instead.
+            let lift = if at_bottom && !shrinks {
+                page.as_ref().map_or(0., |page| page.read(cx).lift()) / scale
+            } else {
+                0.
+            };
             let (to, motion) = if show == Show::Hide && browser.read(cx).hiding.hidden() {
                 (-(height + SHADOW_REACH), motion::CLOSE)
             } else {
@@ -2794,10 +2806,14 @@ impl Render for Browser {
             })
             .unwrap_or_default();
         // Floating over the page, or spanning the window above or below it.
-        // Small until used: full while pointed at, or its field focused.
+        // Small until used: full while pointed at, or its field focused. Small
+        // instead of rising, the same while the page keeps something under it
+        // (see `floating.rs`).
         let (floats, small_mode) = {
             let settings = settings::lock();
-            (settings.floats(), settings.floats() && settings.show() == Show::Small)
+            let under = settings.shrinks()
+                && self.active_view().is_some_and(|view| view.read(cx).lift() > 0.);
+            (settings.floats(), settings.floats() && (settings.show() == Show::Small || under))
         };
         let full = !small_mode || self.toolbar_hovered || self.address_focused(window, cx);
         self.small = false;

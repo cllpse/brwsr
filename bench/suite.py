@@ -31,7 +31,7 @@ The browsers:
   brwsr-dev        the same, built from this tree: run.sh's bundle
                    (target/bundle-release), like brwsr otherwise
   brwsr-noadblock  the same with BRWSR_NO_ADBLOCK, for real sites
-  brwsr-ext        as shipped: with Proton Pass, for real sites
+  brwsr-ext        with Proton Pass turned on, for real sites
   brwsr-floating, brwsr-dev-floating
                    brwsr and brwsr-dev with the toolbar displayed on top of
                    the page, at the bottom, always shown (the others have the
@@ -103,6 +103,8 @@ VIDEOS = ["vp9-2160p60.webm"]
 # The settings of the -floating configs: the toolbar on top of the page, at
 # the bottom, always shown.
 FLOATING = {"toolbar_at_bottom": True, "on_top": True, "show": "always"}
+# brwsr-ext's: Proton Pass, which is off by default, turned on.
+WITH_PASS = {"proton_pass": True}
 
 
 def config(name):
@@ -110,8 +112,9 @@ def config(name):
         # The profile is shared: its settings are the config's at each launch.
         settings = f"{PROFILES}/brwsr/data/brwsr/settings.json"
         os.makedirs(os.path.dirname(settings), exist_ok=True)
-        if name.endswith("-floating"):
-            json.dump(FLOATING, open(settings, "w"))
+        saved = {**(FLOATING if name.endswith("-floating") else {}), **(WITH_PASS if name == "brwsr-ext" else {})}
+        if saved:
+            json.dump(saved, open(settings, "w"))
         elif os.path.exists(settings):
             os.remove(settings)
         env = {"XDG_DATA_HOME": f"{PROFILES}/brwsr/data", "XDG_CACHE_HOME": f"{PROFILES}/brwsr/cache",

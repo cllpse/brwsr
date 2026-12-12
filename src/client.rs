@@ -1026,7 +1026,7 @@ pub fn create_browser(state: &State, url: &str) -> Option<Browser> {
     let url = url.to_string();
     let (width, height) = state.view_size;
     let (x, y) = state.origin;
-    let zoom = crate::webview::PAGE_ZOOM;
+    let zoom = crate::webview::page_zoom();
     let bounds = ((x / zoom).round() as i32, (y / zoom).round() as i32, width.max(1), height.max(1));
     crate::cef_app::on_ui_thread(move || {
         let settings = BrowserSettings {

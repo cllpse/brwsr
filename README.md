@@ -12,6 +12,9 @@
   <a href="#install">Install</a> · <a href="#features">Features</a> · <a href="#privacy">Privacy</a> · <a href="#settings">Settings</a> · <a href="#performance">Performance</a> · <a href="docs/how-it-works.md">How it works</a>
 </p>
 
+> [!IMPORTANT]
+> **Proton Pass is off by default.** brwsr can install the Proton Pass extension for password autofill, but doesn't until you turn it on: check **Proton Pass** in `brwsr://settings`, then start brwsr again. Upgrading from 0.15 or earlier, where it was always installed, removes it at the next start until you check it; your sign-in to Proton stays in your profile for when you do.
+
 ## Features
 
 - **Chrome's engine.** Pages render in Chromium 158 through [CEF](https://github.com/chromiumembedded/cef), with the same Blink and V8 as Chrome 158, so sites work as they do there. The window and toolbar are Rust (GPUI), and Chromium's frames go to the compositor without a copy, at 165 fps on a 4K display.
@@ -19,7 +22,7 @@
 - **Smart Search.** Click the tab in front to type: it completes sites you visit often, suggests pages and past searches from your history, and searches Google.
 - **Your desktop's look.** Colors and font come from the Omarchy theme, animations take Hyprland's timings, and pages that have a dark look use it under a dark theme. All three follow a theme change at once.
 - **Ad and tracker blocking**, built in: uBlock Origin's default lists, through Brave's adblock-rust.
-- **Proton Pass**, for password autofill, installed from the Chrome Web Store and kept up to date. Sign in from its icon in a login field.
+- **Proton Pass**, for password autofill, off until you turn it on in Settings: then installed from the Chrome Web Store and kept up to date. Sign in from its icon in a login field.
 - **History, bookmarks and downloads**, at `brwsr://history`, `brwsr://bookmarks` and `brwsr://downloads`. Downloads save to `~/Downloads` without asking.
 - **Keeps the display awake** while the tab in front plays a video, and only then.
 
@@ -52,7 +55,7 @@ Besides the pages you open, brwsr connects to:
 
 - **Google**, for searches from the Smart Search field and for the start page.
 - **The ad block lists' hosts** (`ublockorigin.github.io`, `easylist.to`, `pgl.yoyo.org`): brwsr checks every hour and downloads a list again when it expires, after a few days.
-- **Google's extension update service**, once a day, to keep Proton Pass up to date.
+- **Google's extension update service**, once a day, to keep Proton Pass up to date, while it's turned on.
 - **Google, for Chromium's own services**, as Chrome does: Safe Browsing's lists of dangerous sites, component updates (Widevine, certificate revocation lists and similar data), the spell-check dictionary, the network time, and `www.google.com` at start.
 
 ## Settings
@@ -64,9 +67,12 @@ Besides the pages you open, brwsr connects to:
   - **Always shown** (the default).
   - **Hidden while reading**: it slides away as you scroll down or type, and comes back as you scroll up, point at the edge it hid behind, press Ctrl+L or switch tabs.
   - **Small until used**: just the site's name, until you point at it or press Ctrl+L.
+- **Small instead of rising**: at the bottom, the toolbar turns small, as small until used, where the page keeps something under it, instead of rising above it.
 - **Buttons**: hide any of back, forward, reload, new tab, downloads, bookmarks and history, and the tabs' close and bookmark buttons. The settings button always shows.
+- **Zoom**: the size pages open at: 100%, 110%, 125%, 150% (the default) or 200%. It takes effect when brwsr starts again.
+- **Proton Pass** (off by default): installs it, and keeps it up to date; unchecked, it's removed. Either takes effect when brwsr starts again.
 
-Pages open at 150% zoom, as in Chrome with its default zoom at 150%.
+Pages open at 150% zoom unless Settings has another, as in Chrome with its default zoom at 150%.
 
 ## Install
 
@@ -93,7 +99,7 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 | Ctrl+R, F5 | Reload |
 | Alt+Left, Alt+Right, or the mouse's side buttons | Back, forward |
 | Ctrl+D | Bookmark the page |
-| Ctrl+0 | Zoom back to 150% |
+| Ctrl+0 | Zoom back to the default (150% unless set) |
 | F11 | Fullscreen |
 | Esc | Leave a page's fullscreen |
 

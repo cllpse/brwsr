@@ -31,7 +31,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/suggest.rs` | Smart Search suggestions and inline completion. |
 | `src/library.rs` | History and bookmarks; reading and saving the profile's JSON files. |
 | `src/favicons.rs` | Sites' favicons by host, kept in the profile for suggestions, while history or bookmarks have the host. |
-| `src/settings.rs` | Settings: the toolbar's position, whether it's displayed on top of the page and how it shows there, and which of its buttons show. |
+| `src/settings.rs` | Settings: the toolbar's position, whether it's displayed on top of the page and how it shows there, which of its buttons show, whether it turns small instead of rising, pages' zoom, and whether Proton Pass is installed. |
 | `src/floating.rs` | The toolbar displayed on top of the page: the script that finds what it rises above at the bottom, hiding while reading, small until used, and its moves. |
 | `src/top.rs` | The toolbar on top of the page at the top: the script that makes room for it at the top of pages. |
 | `src/downloads.rs` | Downloads: the download folder, file names, the list, cancelling, opening files. |
@@ -62,7 +62,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | Variable | Effect |
 |---|---|
 | `BRWSR_NO_ADBLOCK=1` | No ad blocking. |
-| `BRWSR_NO_EXTENSIONS=1` | Don't install or load Proton Pass. |
+| `BRWSR_NO_EXTENSIONS=1` | Don't install or load Proton Pass, even where Settings has it on (it's off by default). |
 | `BRWSR_NO_SANDBOX=1` | Chromium's sandbox off, where user namespaces aren't available. |
 | `BRWSR_CEF_SWITCHES="a b=c"` | Extra Chromium switches; the benchmarks pass `--remote-debugging-port` this way. |
 | `BRWSR_PERF_LOG=1` | Write a performance log to `~/.local/state/brwsr/perf/<time>.jsonl`; a value with a `/` names the file. |

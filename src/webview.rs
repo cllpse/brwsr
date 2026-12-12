@@ -7,22 +7,29 @@ use crate::client::{self, SharedState, State};
 use cef::{ImplBrowser as _, ImplBrowserHost as _, ImplFrame as _};
 use gpui_kit::*;
 use std::{
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, LazyLock, atomic::Ordering},
 };
 
-/// Pages are drawn at 150% (three of Chrome's zoom steps up from 100%). Rather
-/// than Chrome's zoom, which it keeps per site, the page is told its display
-/// is that much denser: it lays out at 1/1.5 of the view's size, as when
-/// zoomed, and its frames still have one pixel per display pixel. A site
-/// zoomed by hand zooms from there: its zoom, saved in the profile,
-/// multiplies with this one.
-pub const PAGE_ZOOM: f32 = 1.5;
+/// Pages are drawn at the zoom in the settings, 150% unless set otherwise
+/// (`settings::ZOOMS`), as a factor. Rather than Chrome's zoom, which it
+/// keeps per site, the page is told its display is that much denser
+/// (Chromium's device scale factor, see `cef_app.rs`): at 150%, it lays out
+/// at 1/1.5 of the view's size, as when zoomed, and its frames still have
+/// one pixel per display pixel. A site zoomed by hand zooms from there: its
+/// zoom, saved in the profile, multiplies with this one.
+///
+/// Chromium takes the scale factor as it starts, so this is the settings'
+/// zoom as brwsr started: a change applies from the next start.
+pub fn page_zoom() -> f32 {
+    static ZOOM: LazyLock<f32> = LazyLock::new(|| crate::settings::lock().zoom() as f32 / 100.);
+    *ZOOM
+}
 
 /// The view's size in the page's pixels (DIPs), for `size` in GPUI's.
 fn page_size(size: Size<Pixels>) -> (i32, i32) {
     (
-        (f32::from(size.width) / PAGE_ZOOM).round() as i32,
-        (f32::from(size.height) / PAGE_ZOOM).round() as i32,
+        (f32::from(size.width) / page_zoom()).round() as i32,
+        (f32::from(size.height) / page_zoom()).round() as i32,
     )
 }
 
@@ -338,7 +345,7 @@ impl WebView {
         }
     }
 
-    /// Puts the page back at the default zoom (`PAGE_ZOOM`), as Chrome's
+    /// Puts the page back at the default zoom (`page_zoom`), as Chrome's
     /// Ctrl+0: Chromium forgets the zoom it saved for the site.
     pub fn reset_zoom(&self) {
         if let Some(host) = self.host() {
@@ -541,8 +548,8 @@ impl WebView {
             let (x, y) = request.position;
             cx.emit(WebViewEvent::RightClick(RightClick {
                 position: point(
-                    px(origin.0 + x as f32 * PAGE_ZOOM),
-                    px(origin.1 + y as f32 * PAGE_ZOOM),
+                    px(origin.0 + x as f32 * page_zoom()),
+                    px(origin.1 + y as f32 * page_zoom()),
                 ),
                 selection: request.selection,
                 link: request.link,
@@ -614,7 +621,7 @@ impl Render for WebView {
                         let dips = crate::embed::bounds_in_dips(
                             origin,
                             (f32::from(bounds.size.width), f32::from(bounds.size.height)),
-                            PAGE_ZOOM,
+                            page_zoom(),
                         );
                         crate::embed::set_placed(crate::embed::Placed { dips, origin });
                         if std::mem::replace(&mut state.borrow_mut().embed_bounds, dips) != dips {

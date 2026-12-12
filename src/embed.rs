@@ -21,8 +21,8 @@
 //!   `CefBrowserHost::SetWindowBounds`. Background tabs are hidden with
 //!   `WasHidden`. A page's popup windows are made the same way
 //!   (`adapt`).
-//! - Pages are drawn at 150% by Chromium's device scale factor
-//!   (`--force-device-scale-factor`).
+//! - Pages are drawn at the settings' zoom (150% unless set) by Chromium's
+//!   device scale factor (`--force-device-scale-factor`).
 //! - The compositor gives Chromium its input itself, so the view forwards
 //!   none to CEF. GPUI still gets the pointer's input over the page, as
 //!   events of its own (`forward_pointer`), for what the window does with

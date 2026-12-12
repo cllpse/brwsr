@@ -125,7 +125,7 @@ wrap_app! {
             // (see embed.rs), drawn at the page zoom by Chromium's device
             // scale factor, as Chrome is in the benchmarks.
             switch("ozone-platform", Some("wayland"));
-            switch("force-device-scale-factor", Some(&crate::webview::PAGE_ZOOM.to_string()));
+            switch("force-device-scale-factor", Some(&crate::webview::page_zoom().to_string()));
             // Opaque frames in a format without alpha (brwsr-cef's patch).
             // Hyprland goes by the format, not the opaque region: in RGBA, it
             // blurred behind the page on every frame, and its GPU time
