@@ -79,6 +79,11 @@ pub enum Icon {
     NoFavicon,
     /// A mask, before the tabs of an incognito window.
     Incognito,
+    /// Dark pages (see `dark.rs`).
+    DarkPages,
+    /// Ad blocking on for the site in front, and off.
+    AdBlock,
+    AdBlockOff,
 }
 
 impl Icon {
@@ -99,6 +104,9 @@ impl Icon {
             Icon::Fresh => "brwsr/fresh.svg",
             Icon::NoFavicon => "brwsr/no-favicon.svg",
             Icon::Incognito => "brwsr/incognito.svg",
+            Icon::DarkPages => "brwsr/dark-pages.svg",
+            Icon::AdBlock => "brwsr/ad-block.svg",
+            Icon::AdBlockOff => "brwsr/ad-block-off.svg",
         }
     }
 }
@@ -172,6 +180,18 @@ const ICONS: &[(&str, &[u8])] = &[
     (
         "brwsr/incognito.svg",
         include_bytes!("../assets/icons/incognito.svg"),
+    ),
+    (
+        "brwsr/dark-pages.svg",
+        include_bytes!("../assets/icons/dark-pages.svg"),
+    ),
+    (
+        "brwsr/ad-block.svg",
+        include_bytes!("../assets/icons/ad-block.svg"),
+    ),
+    (
+        "brwsr/ad-block-off.svg",
+        include_bytes!("../assets/icons/ad-block-off.svg"),
     ),
 ];
 
@@ -289,8 +309,12 @@ pub fn watch(cx: &mut App) {
     cx.spawn(async move |cx| {
         while receiver.next().await.is_some() {
             while receiver.try_recv().is_ok() {}
-            // Redraws cached views too, as the toolbar is.
-            cx.update(|cx| cx.refresh_windows());
+            // Redraws cached views too, as the toolbar is. Keys and dark
+            // pages follow the settings too.
+            cx.update(|cx| {
+                crate::browser::settings_changed(cx);
+                cx.refresh_windows()
+            });
         }
     })
     .detach();

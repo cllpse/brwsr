@@ -24,6 +24,9 @@ adblock = { version = "0.13", default-features = false, features = [
     "full-regex-handling",
 ] }
 futures = "0.3"
+# Sites by registrable domain, for third-party ad requests (src/privacy.rs);
+# the ad blocker's domain resolver uses it already.
+psl = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 # The ad blocker's messages with the page (src/adblock.rs), extension

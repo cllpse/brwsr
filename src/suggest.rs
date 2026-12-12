@@ -14,22 +14,23 @@
 //!   where the words matched (the host's start counts most, then a word in
 //!   the host, the title, the path) times their frecency: their latest 10
 //!   visits, newer ones counting more, and typed visits 20 times as much.
-//! - Google's result pages show as their searches, not as pages.
+//! - Search engines' result pages show as their searches, not as pages.
+//! - A search engine's keyword before or after a search (`w Copenhagen`,
+//!   `Copenhagen !w`) searches that engine once (see `engines.rs`): the
+//!   first row says which.
 //! - At most [`MAX_ROWS`]. Matched words are bold; in searches, the part
 //!   not typed is.
 //!
 //! Before anything is typed, the field lists the sites visited most
 //! ([`most_visited`]).
 
-use crate::{library::Visited, pages};
+use crate::{engines::Searcher, library::Visited, pages};
 use std::{
     collections::{HashMap, hash_map::Entry},
     ops::Range,
     sync::OnceLock,
 };
 use url::Url;
-
-pub const SEARCH_URL: &str = "https://www.google.com/search";
 
 pub const MAX_ROWS: usize = 8;
 /// Past searches shown at most, above pages.
@@ -65,6 +66,8 @@ pub struct Suggestion {
     pub bold: Vec<Range<usize>>,
     /// The history entries Shift+Delete removes.
     pub removes: Vec<String>,
+    /// The engine a keyword search searches, where it isn't the field's own.
+    pub engine: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -76,7 +79,7 @@ pub struct Suggestions {
 
 /// The suggestions for `text`, completed inline if `complete` (not right
 /// after a deletion, nor with the cursor before the end).
-pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Suggestions {
+pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64, searcher: &Searcher) -> Suggestions {
     let typed = text.trim_start();
     if typed.trim().is_empty() {
         return Suggestions::default();
@@ -84,7 +87,7 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Sug
     let query = typed.trim_end();
     let pages: Vec<Page> = history
         .iter()
-        .filter(|entry| search_terms(&entry.url).is_none())
+        .filter(|entry| searcher.terms(&entry.url).is_none())
         .map(|entry| Page::new(entry, now))
         .collect();
 
@@ -92,16 +95,24 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Sug
     let address = address(query);
     let search = Suggestion {
         kind: Kind::Search,
-        url: search_url(query),
+        url: searcher.search(query),
         fill: text.to_string(),
         text: query.to_string(),
         bold: Vec::new(),
         removes: Vec::new(),
+        engine: None,
     };
 
     let mut completion = String::new();
-    let mut first = None;
-    if complete
+    // A keyword's engine searches first.
+    let mut first = searcher.keyword(query).map(|(engine, rest)| Suggestion {
+        url: engine.search(rest),
+        text: rest.to_string(),
+        engine: Some(engine.name.clone()),
+        ..search.clone()
+    });
+    if first.is_none()
+        && complete
         && !typed.contains(char::is_whitespace)
         && let Some((rest, row)) = inline(typed, &pages, now)
     {
@@ -125,16 +136,17 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Sug
                 text: query.to_string(),
                 bold: Vec::new(),
                 removes: Vec::new(),
+                engine: None,
             },
         },
         None => search.clone(),
     });
 
     let mut rows = vec![first];
-    if rows[0].kind != Kind::Search {
+    if rows[0].kind != Kind::Search || rows[0].engine.is_some() {
         rows.push(search);
     }
-    rows.extend(past_searches(typed, history, now));
+    rows.extend(past_searches(typed, history, now, searcher));
     let terms = terms(query);
     let mut matches: Vec<(f32, Suggestion)> = pages
         .iter()
@@ -154,12 +166,12 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Sug
 /// visited most, ranked by all its pages' frecency together. Google's
 /// result pages aren't sites, nor are brwsr's own pages. At most
 /// [`MAX_ROWS`]; a row removes all its site's pages from history.
-pub fn most_visited(history: &[Visited], now: u64) -> Vec<Suggestion> {
+pub fn most_visited(history: &[Visited], now: u64, searcher: &Searcher) -> Vec<Suggestion> {
     let own = format!("{}:", pages::SCHEME);
     // By host: the pages' frecency together, the page to show, every page.
     let mut sites: HashMap<String, (f32, Page, Vec<String>)> = HashMap::new();
     for entry in history {
-        if search_terms(&entry.url).is_some() || entry.url.starts_with(&own) {
+        if searcher.terms(&entry.url).is_some() || entry.url.starts_with(&own) {
             continue;
         }
         let page = Page::new(entry, now);
@@ -287,6 +299,7 @@ impl<'a> Page<'a> {
             text,
             bold,
             removes: vec![self.entry.url.clone()],
+            engine: None,
         }
     }
 }
@@ -335,6 +348,7 @@ fn inline(typed: &str, pages: &[Page], now: u64) -> Option<(String, Suggestion)>
                     text: host.to_string(),
                     bold: Vec::new(),
                     removes: Vec::new(),
+                    engine: None,
                 }
             }
         };
@@ -379,13 +393,13 @@ fn promotable(typed: u32, visits: u32, last: u64, now: u64) -> bool {
 }
 
 /// Past searches starting with `typed`, most frecent first.
-fn past_searches(typed: &str, history: &[Visited], now: u64) -> Vec<Suggestion> {
+fn past_searches(typed: &str, history: &[Visited], now: u64, searcher: &Searcher) -> Vec<Suggestion> {
     let lower = typed.to_lowercase();
     // By their terms in lowercase: the terms as last searched, their
     // frecency together, their result pages.
     let mut searches: HashMap<String, (String, u64, f32, Vec<String>)> = HashMap::new();
     for entry in history {
-        let Some(terms) = search_terms(&entry.url) else {
+        let Some(terms) = searcher.terms(&entry.url) else {
             continue;
         };
         let key = terms.to_lowercase();
@@ -412,7 +426,7 @@ fn past_searches(typed: &str, history: &[Visited], now: u64) -> Vec<Suggestion> 
             let typed_end = folded.original(0..lower.len().min(folded.lower.len())).end;
             Suggestion {
                 kind: Kind::PastSearch,
-                url: search_url(&terms),
+                url: searcher.search(&terms),
                 fill: terms.clone(),
                 bold: (typed_end < terms.len())
                     .then_some(typed_end..terms.len())
@@ -420,6 +434,7 @@ fn past_searches(typed: &str, history: &[Visited], now: u64) -> Vec<Suggestion> 
                     .collect(),
                 text: terms,
                 removes: urls,
+                engine: None,
             }
         })
         .collect()
@@ -567,7 +582,16 @@ pub fn address(text: &str) -> Option<String> {
 
 /// Where Enter takes `text`: its address, or a search for it.
 pub fn to_url(text: &str) -> String {
-    address(text).unwrap_or_else(|| search_url(text.trim()))
+    to_url_with(&Searcher::current(), text)
+}
+
+/// Where `text` goes: an address, or a search, with the engine a keyword
+/// names or else the field's own.
+fn to_url_with(searcher: &Searcher, text: &str) -> String {
+    address(text).unwrap_or_else(|| match searcher.keyword(text) {
+        Some((engine, rest)) => engine.search(rest),
+        None => searcher.search(text.trim()),
+    })
 }
 
 /// Ctrl+Enter's: a single word as a .com site, as in Chromium.
@@ -579,14 +603,9 @@ pub fn to_com_url(text: &str) -> String {
     to_url(text)
 }
 
-/// A search for `text`, in the language pages are told. Google answers in
-/// the language of the country it places the address in, whatever the browser
-/// says, and translates results into it: Danish to a browser that says en-US,
-/// from Denmark, signed out (tested 2026-12-10). `hl` overrides that.
+/// A search for `text` with the field's engine (see `engines.rs`).
 pub fn search_url(text: &str) -> String {
-    let mut url = Url::parse(SEARCH_URL).expect("valid search URL");
-    url.query_pairs_mut().append_pair("q", text).append_pair("hl", language());
-    url.into()
+    Searcher::current().search(text)
 }
 
 /// The language Chromium tells pages (`navigator.language`, `Accept-Language`),
@@ -615,25 +634,25 @@ fn language_in(var: impl Fn(&str) -> Option<String>) -> String {
     }
 }
 
-/// The terms of a Google search's result page.
-pub fn search_terms(url: &str) -> Option<String> {
-    if !url.contains("/search?") {
-        return None;
-    }
-    let url = Url::parse(url).ok()?;
-    let host = url.host_str()?;
-    let host = host.strip_prefix("www.").unwrap_or(host);
-    if !host.starts_with("google.") || url.path() != "/search" {
-        return None;
-    }
-    let (_, terms) = url.query_pairs().find(|(key, _)| key == "q")?;
-    let terms = terms.trim();
-    (!terms.is_empty()).then(|| terms.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn searcher() -> Searcher {
+        Searcher::with(&[])
+    }
+
+    fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Suggestions {
+        super::suggest(text, complete, history, now, &searcher())
+    }
+
+    fn most_visited(history: &[Visited], now: u64) -> Vec<Suggestion> {
+        super::most_visited(history, now, &searcher())
+    }
+
+    fn to_url(text: &str) -> String {
+        to_url_with(&searcher(), text)
+    }
 
     const NOW: u64 = 1_800_000_000_000;
 
@@ -680,17 +699,10 @@ mod tests {
     fn interprets_what_is_typed() {
         assert_eq!(to_url("example.com"), "https://example.com/");
         assert_eq!(to_url("localhost:3000"), "http://localhost:3000/");
-        assert_eq!(
-            to_url("rust & gpui"),
-            format!("https://www.google.com/search?q=rust+%26+gpui&hl={}", language())
-        );
+        assert_eq!(to_url("rust & gpui"), "https://duckduckgo.com/?q=rust+%26+gpui");
+        assert_eq!(to_url("gh gpui"), "https://github.com/search?q=gpui");
         assert_eq!(to_com_url("github"), "https://www.github.com/");
         assert_eq!(to_com_url("example.org"), "https://example.org/");
-        assert_eq!(
-            search_terms("https://www.google.com/search?q=rust+gpui&sca_esv=1").as_deref(),
-            Some("rust gpui")
-        );
-        assert_eq!(search_terms("https://example.com/search?q=x"), None);
     }
 
     #[test]
@@ -785,7 +797,19 @@ mod tests {
         assert_eq!(kinds, [Kind::Search, Kind::PastSearch, Kind::PastSearch, Kind::Page]);
         let past = &suggestions.rows[1];
         assert_eq!((past.text.as_str(), &past.text[past.bold[0].clone()]), ("rust gpui", " gpui"));
-        assert_eq!(past.url, search_url("rust gpui"));
+        assert_eq!(past.url, searcher().search("rust gpui"));
+    }
+
+    #[test]
+    fn searches_a_keywords_engine_first() {
+        let history = [visited("https://github.com/zed-industries/zed", "gh pages", 1, 0, 0)];
+        let suggestions = suggest("gh zed", true, &history, NOW);
+        let first = &suggestions.rows[0];
+        assert_eq!((first.kind, first.engine.as_deref()), (Kind::Search, Some("GitHub")));
+        assert_eq!((first.url.as_str(), first.text.as_str()), ("https://github.com/search?q=zed", "zed"));
+        // Then the field's own search, for all that was typed.
+        assert_eq!(suggestions.rows[1].url, "https://duckduckgo.com/?q=gh+zed");
+        assert_eq!(suggestions.rows[1].engine, None);
     }
 
     #[test]

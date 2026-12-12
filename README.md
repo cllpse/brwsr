@@ -21,9 +21,13 @@
 
 - **Chrome's engine.** Pages render in Chromium 158 through [CEF](https://github.com/chromiumembedded/cef), with the same Blink and V8 as Chrome 158, so sites work as they do there. The window and toolbar are Rust (GPUI), and Chromium's frames go to the compositor without a copy, at 165 fps on a 4K display.
 - **One row.** The tabs share a row with the buttons, and the tab in front is the address field, as in Safari's Compact tab layout.
-- **Smart Search.** Click the tab in front to type: it completes sites you visit often, suggests pages and past searches from your history, and searches Google.
+- **Smart Search.** Click the tab in front to type: it completes sites you visit often, suggests pages and past searches from your history, and searches DuckDuckGo, or an engine you add. A keyword searches another engine once: `w Copenhagen` or `Copenhagen !w` searches Wikipedia, `g` Google, `gh` GitHub, `aw` the Arch Wiki; Settings lists them all.
 - **Your desktop's look.** Colors and font come from the Omarchy theme, animations take Hyprland's timings, and pages that have a dark look use it under a dark theme. All three follow a theme change at once.
-- **Ad and tracker blocking**, built in: uBlock Origin's default lists, through Brave's adblock-rust.
+- **Ad and tracker blocking**, built in: uBlock Origin's default lists, through Brave's adblock-rust. Ads on other sites get no cookies, so they can't follow you from site to site, and every site is told you don't want your data sold or shared (Global Privacy Control).
+- **Tooltips**: a page's tooltip shows by the pointer, as a link or button describes itself on hover.
+- **Sleeping tabs**: a tab you haven't looked at for 10 minutes gives up its memory and processes, and loads again when you come back to it. Restored tabs load when first shown.
+- **Dark pages**: pages without a dark look of their own can be darkened while the theme is dark, or by a toolbar button or key.
+- **Clean addresses**: the Smart Search field leaves tracking parameters (`utm_source`, `gclid`, `fbclid` and the like) out of a page's address, so copying it copies a clean link.
 - **Proton Pass**, for password autofill, off until you turn it on in Settings: then installed from the Chrome Web Store and kept up to date. Sign in from its icon in a login field.
 - **History, bookmarks and downloads**, at `brwsr://history`, `brwsr://bookmarks` and `brwsr://downloads`. Downloads save to `~/Downloads` without asking; clicking one shows it in the file manager. The toolbar's downloads button turns blue for a download you haven't seen on that page yet.
 - **Keeps the display awake** while the tab in front plays a video, and only then.
@@ -55,12 +59,21 @@ History, bookmarks, downloads and settings stay on your computer, in `~/.local/s
 
 **Incognito**: Ctrl+Shift+N, or Omarchy's private-window key (Super+Shift+Alt+B), opens an incognito window, its tabs in an outline led by a mask, with cookies and site data of its own, kept in memory and gone when it closes. It saves no history, open tabs, favicons or downloads list; files you download stay in `~/Downloads`. Ad blocking works there as in other windows, and its settings are the same: a change in either window shows in both. Proton Pass isn't loaded in it, as Chrome runs no extension in incognito by default. Suggestions still come from your ordinary history and bookmarks, and a bookmark added in incognito lasts until it closes.
 
+**Tracking**, measured on 28 sites in December 2026: with ad blocking off, 19 of 26 sites other than Google's sent requests to Google, 15 of them before their cookie banner was answered; one doubleclick ID went out from 14 sites, and Google traded IDs with other ad exchanges 113 times. brwsr, by default and without taking anything away from a site:
+
+- **blocks ads and trackers**: about 70% fewer requests to Google, and 36% fewer requests overall;
+- **sends no cookies with ad and analytics requests from inside another site**, nor saves theirs: Google's ad and analytics servers and the exchanges it shares IDs with. Logins, embedded videos, payments and reCAPTCHA keep their cookies;
+- **sends Global Privacy Control** (`Sec-GPC: 1`, `navigator.globalPrivacyControl`), which several US states require sites to honor;
+- **holds back Chromium's own calls to Google** that brwsr doesn't use: the AI Mode check at every start, a fingerprint of every form a page has sent to Google's autofill server (about three a site), the network time, reliability reports about Google's sites, `<a ping>` click pings, and the Privacy Sandbox's ad APIs (Topics, Protected Audience, Attribution Reporting).
+
+Each can be turned off in Settings.
+
 Besides the pages you open, brwsr connects to:
 
-- **Google**, for searches from the Smart Search field and for the start page.
+- **The search engine**, DuckDuckGo unless you choose another, for searches from the Smart Search field and for the start page.
 - **The ad block lists' hosts** (`ublockorigin.github.io`, `easylist.to`, `pgl.yoyo.org`): brwsr checks every hour and downloads a list again when it expires, after a few days.
 - **Google's extension update service**, once a day, to keep Proton Pass up to date, while it's turned on.
-- **Google, for Chromium's own services**, as Chrome does: Safe Browsing's lists of dangerous sites, component updates (Widevine, certificate revocation lists and similar data), the spell-check dictionary, the network time, and `www.google.com` at start.
+- **Google, for the Chromium services brwsr keeps**: Safe Browsing's lists of dangerous sites, component updates (Widevine, certificate revocation lists and similar data) and the spell-check dictionary. None of them carries cookies.
 
 ## Settings
 
@@ -73,6 +86,15 @@ Besides the pages you open, brwsr connects to:
   - **Small until used**: just the site's name, until you point at it or press Ctrl+L.
 - **Small instead of rising**: at the bottom, the toolbar turns small, as small until used, where the page keeps something under it, instead of rising above it.
 - **Buttons**: hide any of back, forward, reload, new tab, downloads, bookmarks and history, and the tabs' close and bookmark buttons. The settings button always shows.
+- **Search engine**: DuckDuckGo, or one you add with a name, a keyword and its address with `%s` for the search (a SearXNG instance, say). Whether a new window starts at its front page or a blank page, and whether keywords work.
+- **Privacy**: ad and tracker blocking, no cookies for ads on other sites, and Global Privacy Control, which change at once; and Chromium's calls to Google, which change when brwsr starts again. All on by default.
+- **Ad blocking off for a site**, from the toolbar's shield button, and the list of those sites, to block on them again.
+- **Secure connections first** (on by default): an `http://` address tries `https://` first, and falls back where the site has none. On restart.
+- **Clean addresses** (on by default).
+- **New tab**: nothing (the field, to type in), the search engine, the sites you visit most, or an address.
+- **Sleep tabs** (on by default), and **Load tabs when shown** (on by default) for restored tabs.
+- **Pages**: tooltips (on by default); dark pages while the theme is dark (off by default), and its toolbar button (hidden by default) with its key; smooth scrolling (on by default) and no autoplay (on by default: nothing plays before you click in the page), on restart.
+- **Keys**: each of the shortcuts below but Esc can be changed, given none, or set back.
 - **Zoom**: the size pages open at: 100%, 110%, 125%, 150% (the default) or 200%. It takes effect when brwsr starts again.
 - **Continue where you left off** (off by default): opens the tabs that were open when brwsr last closed as it starts. Off, Ctrl+Shift+T opens them, as in Chrome.
 - **Proton Pass** (off by default): installs it, and keeps it up to date; unchecked, it's removed. Either takes effect when brwsr starts again.
@@ -107,12 +129,13 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 | Alt+Left, Alt+Right, or the mouse's side buttons | Back, forward |
 | Ctrl+D | Bookmark the page |
 | Ctrl+0 | Zoom back to the default (150% unless set) |
+| None until set | Dark pages on or off |
 | F11 | Fullscreen |
 | Esc | Leave a page's fullscreen |
 
 - **Tabs**: middle-click or right-click to close, double-click to duplicate, drag to reorder (a drag starts once the pointer has moved 10 px, the desktop's drag distance, so a click that moves a little is still a click). Right-click a tab's close button, or hold the right button on a tab for a second, to close all the others. Past what fits, tabs scroll sideways with the wheel.
 - **Links**: Ctrl+click, middle-click or right-click opens a background tab after the current one; Ctrl+Shift+click opens it in front.
-- **Right-click** a text field for Undo, Redo, Cut, Copy, Paste and Select All; right-click selected text to copy it or search Google for it.
+- **Right-click** a text field for Undo, Redo, Cut, Copy, Paste and Select All; right-click selected text to copy it or search for it.
 - **Marks**: an asterisk on a tab you haven't looked at yet, a speaker on one playing sound.
 
 ## Performance

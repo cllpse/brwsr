@@ -107,7 +107,7 @@ wrap_app! {
 
         fn on_before_command_line_processing(
             &self,
-            _process_type: Option<&CefStringUtf16>,
+            process_type: Option<&CefStringUtf16>,
             command_line: Option<&mut CommandLine>,
         ) {
             let Some(command_line) = command_line else {
@@ -186,6 +186,41 @@ wrap_app! {
             // signing a returning Google account in. Without the API, Google's
             // script uses its sign-in iframe and pop-up window instead.
             add_to_list("disable-features", "FedCm");
+            // What the settings hold back from Google (see privacy.rs). Only
+            // the browser process reads the settings: it passes features and
+            // switches on to the others itself.
+            if process_type.is_none_or(|kind| kind.to_string().is_empty()) {
+                let settings = crate::settings::lock();
+                // Wheel scrolling moves the page at once, by whole steps.
+                if !settings.is_on(crate::settings::Toggle::SmoothScrolling) {
+                    switch("disable-smooth-scrolling", None);
+                }
+                // Nothing plays before the page is clicked, muted videos
+                // included; Chromium's own policy lets those, and sound on
+                // sites played often.
+                if settings.is_on(crate::settings::Toggle::BlockAutoplay) {
+                    switch("autoplay-policy", Some("document-user-activation-required"));
+                }
+                // HTTPS-First's balanced mode, which Chromium 158 turns on by
+                // itself, asks before an http:// site on a warning page that
+                // CEF doesn't have: in its place the navigation was blocked,
+                // and sites only on http:// didn't open at all (0.16.9 too,
+                // 2026-12-12: info.cern.ch, http.badssl.com). Without it,
+                // HTTPS-Upgrades tries https:// and quietly falls back, as
+                // Chrome does with "Always use secure connections" off.
+                add_to_list("disable-features", "HttpsFirstBalancedModeAutoEnable");
+                add_to_list("disable-features", "HttpsFirstBalancedMode");
+                if !settings.is_on(crate::settings::Toggle::HttpsUpgrade) {
+                    add_to_list("disable-features", "HttpsUpgrades");
+                }
+                for (name, value) in crate::privacy::switches(&settings) {
+                    match (name, value) {
+                        ("disable-features", feature) => add_to_list(name, feature),
+                        (name, "") => switch(name, None),
+                        (name, value) => switch(name, Some(value)),
+                    }
+                }
+            }
             // Installed extensions (see extensions.rs).
             for extension in EXTENSIONS.get().into_iter().flatten() {
                 add_to_list("load-extension", &extension.to_string_lossy());

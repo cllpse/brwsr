@@ -78,6 +78,11 @@ impl Favicons {
     }
 }
 
+/// `host`'s favicon as saved, a PNG, for brwsr's new tab page.
+pub fn png(host: &str) -> Option<Vec<u8>> {
+    fs::read(path(host)?).ok()
+}
+
 fn dir() -> PathBuf {
     crate::cef_app::data_dir().join("favicons")
 }

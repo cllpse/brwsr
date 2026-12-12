@@ -834,6 +834,7 @@ dependencies = [
  "gpui-pre-wgpu",
  "image",
  "libc",
+ "psl",
  "raw-window-handle",
  "serde",
  "serde_json",

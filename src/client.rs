@@ -151,6 +151,40 @@ pub fn set_color_scheme(dark: Option<bool>) {
         crate::cef_app::post_to_ui_thread(|| {
             BROWSERS.with_borrow(|browsers| browsers.iter().for_each(emulate_color_scheme));
         });
+        // Dark pages follow a dark theme (see dark.rs).
+        crate::dark::follow_settings();
+    }
+}
+
+/// Whether the theme is dark, as last set.
+pub fn theme_is_dark() -> bool {
+    COLOR_SCHEME.load(Ordering::SeqCst) == 2
+}
+
+/// Whether pages without a dark look are darkened (see dark.rs).
+static AUTO_DARK: AtomicBool = AtomicBool::new(false);
+
+pub fn auto_dark() -> bool {
+    AUTO_DARK.load(Ordering::SeqCst)
+}
+
+/// Darkens pages without a dark look of their own, or stops, in every tab.
+pub fn set_auto_dark(on: bool) {
+    if AUTO_DARK.swap(on, Ordering::SeqCst) != on {
+        crate::cef_app::post_to_ui_thread(|| {
+            BROWSERS.with_borrow(|browsers| browsers.iter().for_each(emulate_auto_dark));
+        });
+    }
+}
+
+/// Has `browser`'s pages darkened as `AUTO_DARK` says. On CEF's thread.
+fn emulate_auto_dark(browser: &Browser) {
+    let message = format!(
+        r#"{{"id":2,"method":"Emulation.setAutoDarkModeOverride","params":{{"enabled":{}}}}}"#,
+        AUTO_DARK.load(Ordering::SeqCst)
+    );
+    if let Some(host) = browser.host() {
+        host.send_dev_tools_message(Some(message.as_bytes()));
     }
 }
 
@@ -316,6 +350,8 @@ pub struct State {
     /// The tab was opened for what turned out to be a download, and shows
     /// nothing: it closes, as in Chrome.
     pub close_request: bool,
+    /// The tooltip under the pointer, as the page last said; empty for none.
+    pub tooltip: String,
 }
 
 impl State {
@@ -454,6 +490,14 @@ wrap_display_handler! {
             self.handlers.update(move |state| state.fullscreen_request = Some(fullscreen != 0));
         }
 
+        // Chromium leaves a page's tooltip to the embedder: the window shows
+        // it (see `browser::render_tooltip`).
+        fn on_tooltip(&self, _browser: Option<&mut Browser>, text: Option<&mut CefString>) -> ::std::os::raw::c_int {
+            let text = text.map(|text| text.to_string()).unwrap_or_default();
+            self.handlers.update(move |state| state.tooltip = text);
+            1
+        }
+
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = title.map(|title| title.to_string()).unwrap_or_default();
             self.handlers.update(move |state| state.title = title);
@@ -538,6 +582,7 @@ wrap_load_handler! {
         ) {
             if let Some(frame) = frame {
                 crate::adblock::on_load_start(frame);
+                crate::privacy::on_load_start(frame);
                 crate::audio::on_load_start(frame);
                 crate::video::on_load_start(frame);
                 let id = CefString::from(&frame.identifier()).to_string();
@@ -667,6 +712,9 @@ wrap_life_span_handler! {
             OPEN_BROWSERS.fetch_add(1, Ordering::SeqCst);
             if let Some(browser) = browser {
                 emulate_color_scheme(browser);
+                if auto_dark() {
+                    emulate_auto_dark(browser);
+                }
                 BROWSERS.with_borrow_mut(|browsers| browsers.push(browser.clone()));
                 let id = self.handlers.id;
                 POPUPS.with_borrow_mut(|popups| popups.retain(|_, popup| *popup != id));

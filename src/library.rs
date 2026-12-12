@@ -15,6 +15,11 @@ use std::{
 /// The most pages history keeps; the least recently visited go first.
 const HISTORY_LIMIT: usize = 10_000;
 
+/// How long history keeps a page after its last visit: 90 days, as Chrome
+/// keeps history.
+const HISTORY_DAYS: u64 = 90;
+const KEEP_FOR: u64 = HISTORY_DAYS * 24 * 60 * 60 * 1000;
+
 /// How many of a page's latest visits it keeps the times of (as Chromium
 /// scores up to its last 10 visits).
 const RECENT_VISITS: usize = 10;
@@ -58,13 +63,15 @@ pub struct Library {
 }
 
 static LIBRARY: LazyLock<Mutex<Library>> = LazyLock::new(|| {
-    Mutex::new(Library {
+    let mut library = Library {
         history: read(HISTORY_FILE),
         bookmarks: read(BOOKMARKS_FILE),
         // Incognito reads them, for suggestions, but saves nothing: what it
         // adds lasts until it quits (see incognito.rs).
         persist: !crate::incognito::on(),
-    })
+    };
+    library.expire(now());
+    Mutex::new(library)
 });
 
 /// History and bookmarks, loaded on first use.
@@ -104,6 +111,19 @@ impl Library {
         let extra = self.history.len().saturating_sub(HISTORY_LIMIT);
         self.history.drain(..extra);
         self.save_history();
+        self.expire(now);
+    }
+
+    /// Drops the pages last visited more than `HISTORY_DAYS` before `now`:
+    /// as brwsr starts, and as pages are visited, which finds them at the
+    /// front, the least recently visited first.
+    fn expire(&mut self, now: u64) {
+        let old = self.history.iter().take_while(|entry| entry.last + KEEP_FOR < now).count();
+        if old > 0 {
+            self.history.drain(..old);
+            self.save_history();
+            self.prune_favicons();
+        }
     }
 
     /// The title of `url`, a page visited, came in or changed.
@@ -250,6 +270,17 @@ mod tests {
         assert_eq!(library.visited("https://b.example/").unwrap().title, "B");
         library.remove_history(&["https://a.example/".to_string()]);
         assert!(library.visited("https://a.example/").is_none());
+    }
+
+    #[test]
+    fn forgets_pages_after_90_days() {
+        let mut library = Library::in_memory();
+        library.visit("https://old.example/", "Old", false);
+        library.visit("https://new.example/", "New", false);
+        library.history[0].last -= KEEP_FOR + 1;
+        library.expire(now());
+        let urls: Vec<_> = library.history.iter().map(|entry| entry.url.as_str()).collect();
+        assert_eq!(urls, ["https://new.example/"]);
     }
 
     #[test]

@@ -15,6 +15,7 @@
 use crate::{
     client::SharedState,
     downloads,
+    engines::Searcher,
     fades::Fades,
     favicons,
     library, motion, pages,
@@ -138,6 +139,12 @@ fn clear_of(part: Bounds<Pixels>, toolbar: Option<Bounds<Pixels>>) -> Bounds<Pix
 /// Shows `child` above the page, in `overlay`, clear of the toolbar's
 /// overlay (see `clear_of`).
 fn lift(child: impl IntoElement, overlay: Overlay, reach: f32, toolbar: Overlay) -> AnyElement {
+    lift_with(child, overlay, reach, toolbar, true)
+}
+
+/// As `lift`, but where `input` is false, the pointer's input goes on to
+/// what's under it (the page, for a tooltip).
+fn lift_with(child: impl IntoElement, overlay: Overlay, reach: f32, toolbar: Overlay, input: bool) -> AnyElement {
     div()
         .relative()
         .flex()
@@ -146,8 +153,11 @@ fn lift(child: impl IntoElement, overlay: Overlay, reach: f32, toolbar: Overlay)
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
-                    let input = bounds.dilate(px(-reach));
                     let shown = clear_of(bounds, toolbar.shown());
+                    if !input {
+                        return overlay.paint(shown, Bounds::default(), window);
+                    }
+                    let input = bounds.dilate(px(-reach));
                     // What of it the toolbar's overlay shows takes input there.
                     if shown != bounds
                         && let Some(theirs) = toolbar.shown()
@@ -207,8 +217,18 @@ const CLOSED_TABS_KEPT: usize = 25;
 /// A search's text, as the page's context menu shows it.
 const SEARCH_LABEL_CHARS: usize = 30;
 
-/// Opened when the browser starts without a URL.
-const HOME_URL: &str = "https://www.google.com/";
+/// How long the pointer rests on something before its tooltip shows: GTK's
+/// and Chromium's half second.
+const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+/// A tooltip is this far below the pointer, clear of the cursor's arrow.
+const TOOLTIP_BELOW: f32 = 20.;
+const TOOLTIP_WIDTH: f32 = 480.;
+const TOOLTIP_PADDING: f32 = 4.;
+
+/// The field's hint, naming the search engine.
+fn placeholder(engine: &str) -> String {
+    format!("Search {engine} or type a URL")
+}
 
 /// The key of the active tab's hover controls' fade: its id with this bit.
 const ACTIVE_CONTROLS: u64 = 1 << 63;
@@ -237,33 +257,82 @@ actions!(
         ToggleFullscreen,
         ReopenTab,
         ResetZoom,
-        NewIncognitoWindow
+        NewIncognitoWindow,
+        ToggleDarkPages
     ]
 );
 
+/// A shortcut's action, by its name in `keys::SHORTCUTS`.
+fn shortcut_action(name: &str) -> Option<Box<dyn gpui_kit::Action>> {
+    Some(match name {
+        "new-tab" => Box::new(NewTab),
+        "close-tab" => Box::new(CloseTab),
+        "reopen-tab" => Box::new(ReopenTab),
+        "focus-address" => Box::new(FocusAddress),
+        "reload" => Box::new(Reload),
+        "force-reload" => Box::new(ForceReload),
+        "go-back" => Box::new(GoBack),
+        "go-forward" => Box::new(GoForward),
+        "next-tab" => Box::new(NextTab),
+        "previous-tab" => Box::new(PreviousTab),
+        "move-tab-left" => Box::new(MoveTabLeft),
+        "move-tab-right" => Box::new(MoveTabRight),
+        "toggle-bookmark" => Box::new(ToggleBookmark),
+        "toggle-fullscreen" => Box::new(ToggleFullscreen),
+        "reset-zoom" => Box::new(ResetZoom),
+        "new-incognito-window" => Box::new(NewIncognitoWindow),
+        "toggle-dark-pages" => Box::new(ToggleDarkPages),
+        _ => return None,
+    })
+}
+
+/// The shortcuts' keys as last bound.
+#[derive(Default)]
+struct BoundKeys(Vec<Vec<String>>);
+
+impl Global for BoundKeys {}
+
+/// Binds the shortcuts' keys as the settings say, when they've changed
+/// since last bound (see `keys.rs`).
+fn bind_shortcuts(cx: &mut App) {
+    let keys = crate::keys::current(&settings::lock());
+    if cx.try_global::<BoundKeys>().is_some_and(|bound| bound.0 == keys) {
+        return;
+    }
+    let mut bindings = Vec::new();
+    let bind = |key: &str, action: Box<dyn gpui_kit::Action>, cx: &App| {
+        KeyBinding::load(key, action, None, false, None, cx)
+            .map_err(|error| eprintln!("brwsr: can't bind {key}: {error}"))
+            .ok()
+    };
+    // A default no longer a shortcut's goes to the page.
+    for shortcut in crate::keys::SHORTCUTS {
+        for key in shortcut.defaults {
+            bindings.extend(bind(key, Box::new(NoAction), cx));
+        }
+    }
+    for (shortcut, keys) in crate::keys::SHORTCUTS.iter().zip(&keys) {
+        for key in keys {
+            if let Some(action) = shortcut_action(shortcut.name) {
+                bindings.extend(bind(key, action, cx));
+            }
+        }
+    }
+    cx.bind_keys(bindings);
+    cx.set_global(BoundKeys(keys));
+}
+
+/// The settings changed: the keys and dark pages follow (see
+/// `toolbar::watch`).
+pub fn settings_changed(cx: &mut App) {
+    bind_shortcuts(cx);
+    crate::dark::follow_settings();
+}
+
 pub fn init(cx: &mut App) {
+    bind_shortcuts(cx);
+    crate::dark::follow_settings();
     cx.bind_keys([
-        KeyBinding::new("ctrl-t", NewTab, None),
-        KeyBinding::new("ctrl-w", CloseTab, None),
-        KeyBinding::new("ctrl-shift-t", ReopenTab, None),
-        KeyBinding::new("ctrl-l", FocusAddress, None),
-        KeyBinding::new("ctrl-r", Reload, None),
-        KeyBinding::new("f5", Reload, None),
-        // As in Chrome: reloads the page and all it uses from the network,
-        // not the cache.
-        KeyBinding::new("ctrl-shift-r", ForceReload, None),
-        KeyBinding::new("shift-f5", ForceReload, None),
-        KeyBinding::new("ctrl-f5", ForceReload, None),
-        KeyBinding::new("alt-left", GoBack, None),
-        KeyBinding::new("alt-right", GoForward, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, None),
-        KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, None),
-        KeyBinding::new("ctrl-d", ToggleBookmark, None),
-        KeyBinding::new("f11", ToggleFullscreen, None),
-        KeyBinding::new("ctrl-0", ResetZoom, None),
-        KeyBinding::new("ctrl-shift-n", NewIncognitoWindow, None),
         // GPUI Kit's window root takes Tab and Shift+Tab to move the focus
         // between its controls; in a page, they move it between the page's.
         KeyBinding::new("tab", NoAction, Some(crate::webview::KEY_CONTEXT)),
@@ -285,8 +354,15 @@ struct PageFullscreen {
 struct Tab {
     /// Stays the same while the tab moves around.
     id: u64,
-    /// `None` until the tab first navigates: a new tab has no browser.
+    /// `None` until the tab first navigates: a new tab has no browser. Nor
+    /// has a sleeping one (`asleep`).
     view: Option<Entity<WebView>>,
+    /// The page of a tab asleep: its browser closed to free its process,
+    /// it loads again when shown (see `sleep_tabs`), as does a tab opened
+    /// again as brwsr starts until first shown.
+    asleep: Option<Asleep>,
+    /// When the tab was last in front; `None` while it is.
+    left: Option<Instant>,
     /// The tab (by id) and page a link was opened from into this tab: links
     /// opened from the same page line up after it in order.
     opener: Option<(u64, String)>,
@@ -301,8 +377,30 @@ struct Tab {
     _subscription: Option<Subscription>,
 }
 
+/// A sleeping tab's page.
+struct Asleep {
+    url: String,
+    title: String,
+}
+
 impl Tab {
+    /// The tab's page's address: its view's, or a sleeping tab's.
+    fn url(&self, cx: &App) -> Option<String> {
+        match (&self.view, &self.asleep) {
+            (Some(view), _) => Some(view.read(cx).url()),
+            (None, Some(asleep)) => Some(asleep.url.clone()),
+            (None, None) => None,
+        }
+    }
+
     fn title(&self, cx: &App) -> String {
+        if let (None, Some(asleep)) = (&self.view, &self.asleep) {
+            return if asleep.title.trim().is_empty() {
+                Url::parse(&asleep.url).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default()
+            } else {
+                asleep.title.clone()
+            };
+        }
         let Some(view) = &self.view else {
             return "New Tab".into();
         };
@@ -325,6 +423,9 @@ pub struct BrowserWindow {
     overlay: Overlay,
     menu_overlay: Overlay,
     suggestions_overlay: Overlay,
+    tooltip_overlay: Overlay,
+    /// The page's tooltip, and since when the pointer has rested on it.
+    tooltip: Option<(String, Instant)>,
     /// The floating toolbar's distance from the window's edge, on its way
     /// to its place (see `floating.rs`).
     slide: crate::floating::Tween,
@@ -344,6 +445,8 @@ impl BrowserWindow {
             overlay: Overlay::new(),
             menu_overlay: Overlay::new(),
             suggestions_overlay: Overlay::new(),
+            tooltip_overlay: Overlay::new(),
+            tooltip: None,
             slide: crate::floating::Tween::new(FLOATING_EDGE),
             _observe: observe,
         }
@@ -363,6 +466,59 @@ impl BrowserWindow {
             }
         });
         window.activate_window();
+    }
+
+    /// The active page's tooltip by the pointer, once it has rested on it
+    /// for `TOOLTIP_DELAY`, above the page; it lets the pointer's input
+    /// through to the page.
+    fn render_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = settings::lock()
+            .is_on(Toggle::Tooltips)
+            .then(|| self.browser.read(cx).active_view().map(|view| view.read(cx).tooltip()))
+            .flatten()
+            .filter(|text| !text.trim().is_empty());
+        let Some(text) = text else {
+            self.tooltip = None;
+            self.tooltip_overlay.hide();
+            return None;
+        };
+        let since = match &self.tooltip {
+            Some((shown, since)) if *shown == text => *since,
+            _ => {
+                let now = Instant::now();
+                self.tooltip = Some((text.clone(), now));
+                // Drawn again once it's due.
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(TOOLTIP_DELAY).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+                now
+            }
+        };
+        if since.elapsed() < TOOLTIP_DELAY {
+            self.tooltip_overlay.hide();
+            return None;
+        }
+        let look = cx.global::<Look>().clone();
+        let tip = div()
+            .max_w(px(TOOLTIP_WIDTH))
+            .px(px(TAB_PADDING))
+            .py(px(TOOLTIP_PADDING))
+            .rounded(px(SUGGESTION_RADIUS))
+            .bg(look.bar)
+            .text_color(look.text)
+            .text_size(toolbar::text_size(&look))
+            .shadow(toolbar::elevation_3())
+            .child(text);
+        let tip = lift_with(tip, self.tooltip_overlay.clone(), MENU_SHADOW_REACH, self.overlay.clone(), false);
+        // Below the pointer, clear of the cursor, as the desktop's tooltips.
+        let at = window.mouse_position() + point(px(0.), px(TOOLTIP_BELOW));
+        Some(
+            deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(tip))
+                .with_priority(1)
+                .into_any_element(),
+        )
     }
 }
 
@@ -395,6 +551,7 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::drawn();
         let _render = crate::perf::time(crate::perf::Section::Render);
+        let tooltip = self.render_tooltip(window, cx);
         let browser = &self.browser;
         let bar = cx.global::<Look>().bar;
         let page_fullscreen = browser.update(cx, |browser, cx| browser.page_fullscreen(window, cx));
@@ -575,6 +732,10 @@ impl Render for BrowserWindow {
             .on_action(forward::<ResetZoom>(browser, |b, _, cx| {
                 b.with_active_view(cx, WebView::reset_zoom)
             }))
+            .on_action(forward::<ToggleDarkPages>(browser, |_, _, cx| {
+                crate::dark::toggle();
+                cx.notify();
+            }))
             .on_action(forward::<NextTab>(browser, |b, window, cx| {
                 let next = (b.active + 1) % b.tabs.len().max(1);
                 b.activate(next, window, cx)
@@ -613,6 +774,7 @@ impl Render for BrowserWindow {
             .children(lifted)
             .children(floating)
             .children(suggestions)
+            .children(tooltip)
             .when_some(context_menu, |this, (position, menu)| {
                 let menu = lift(menu, self.menu_overlay.clone(), MENU_SHADOW_REACH, self.overlay.clone());
                 this.child(deferred(
@@ -633,6 +795,8 @@ pub struct Browser {
     address: Entity<InputState>,
     /// What the browser last put in the smart search field.
     address_text: String,
+    /// The search engine the field's hint names (`Settings::search_engine`).
+    search_engine: String,
     /// Whether the user started editing the field (typed, or clicked into
     /// it). Until then, the active tab can be dragged like any other.
     editing: bool,
@@ -727,6 +891,20 @@ struct RightHold {
 /// opens a menu and takes 2-3 s, too slow here; it was 1.5 s.
 const HOLD_TO_CLOSE_OTHERS: Duration = Duration::from_millis(1000);
 
+/// How often tabs are looked at for sleep (see `sleep_tabs`).
+const SLEEP_CHECK: Duration = Duration::from_secs(60);
+
+/// What a new tab opens, if not the field alone (see `settings::NewTabPage`).
+fn new_tab_page() -> Option<String> {
+    let page = settings::lock().new_tab();
+    match page {
+        settings::NewTabPage::Blank => None,
+        settings::NewTabPage::Engine => Some(Searcher::current().engine().home()),
+        settings::NewTabPage::MostVisited => Some(pages::NEW_TAB_URL.into()),
+        settings::NewTabPage::Address(url) => Some(url),
+    }
+}
+
 /// How long a click on a tab waits for a second to make it a double-click:
 /// GPUI's double-click time on Linux is 400 ms between presses, and a
 /// button may be held a while.
@@ -758,8 +936,8 @@ struct ShownMenu {
 
 impl Browser {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let address =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search Google or type a URL"));
+        let engine = Searcher::current().engine().name.clone();
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder(&engine)));
         let this = cx.entity().downgrade();
         let subscriptions = vec![
             cx.subscribe_in(&address, window, Self::on_address_event),
@@ -773,6 +951,7 @@ impl Browser {
             active: 0,
             address,
             address_text: String::new(),
+            search_engine: settings::lock().search_engine().to_string(),
             editing: false,
             closed: Vec::new(),
             last_session: Session::last(),
@@ -829,8 +1008,9 @@ impl Browser {
                 false
             }
         };
+        // Opened when the browser starts without a URL.
         if start.is_empty() && !restored {
-            start.push(HOME_URL.into());
+            start.push(Searcher::current().home());
         }
         let first = browser.tabs.len();
         for url in &start {
@@ -842,7 +1022,53 @@ impl Browser {
         browser.activate(front, window, cx);
         // Saved as they change, from now on.
         cx.observe_self(|this, cx| this.save_session(cx)).detach();
+        // Tabs left long enough fall asleep, looked for now and then.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SLEEP_CHECK).await;
+                if this.update(cx, |this, cx| this.sleep_tabs(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         browser
+    }
+
+    /// Puts to sleep the tabs not in front for `settings::SLEEP_AFTER`: their
+    /// browsers close, freeing their processes, and their pages load again
+    /// when shown (`activate`). Not those playing sound or a video, nor
+    /// those with a download going, which would stop, nor brwsr's own
+    /// pages, which take nothing to keep.
+    fn sleep_tabs(&mut self, cx: &mut Context<Self>) {
+        if !settings::lock().is_on(Toggle::SleepTabs) {
+            return;
+        }
+        let downloads = downloads::lock();
+        let own = format!("{}://", pages::SCHEME);
+        let mut slept = false;
+        for tab in &mut self.tabs {
+            let (Some(view), Some(left)) = (&tab.view, tab.left) else { continue };
+            if left.elapsed() < settings::SLEEP_AFTER {
+                continue;
+            }
+            let page = view.read(cx);
+            let url = page.url();
+            let busy = page.is_audible()
+                || page.plays_video()
+                || page.browser_id().is_some_and(|id| downloads.going_in(id));
+            if busy || url.is_empty() || url.starts_with(&own) || url == "about:blank" {
+                continue;
+            }
+            tab.asleep = Some(Asleep { url, title: page.title() });
+            // Its browser closes as the view goes (`WebView::drop`).
+            tab.view = None;
+            tab._subscription = None;
+            slept = true;
+        }
+        if slept {
+            cx.notify();
+        }
     }
 
     /// Opens the tabs of `session` after the others, hidden but the one in
@@ -850,20 +1076,28 @@ impl Browser {
     /// without a page, gives way to them, as Chrome's new tab page does.
     fn restore_session(&mut self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
         let lone = self.tabs.len() == 1
+            && self.tabs[0].asleep.is_none()
             && self.tabs[0].view.as_ref().is_none_or(|view| {
                 let url = view.read(cx).url();
-                url.is_empty() || url == HOME_URL
+                url.is_empty() || url == "about:blank" || url == Searcher::current().engine().home()
             });
         if lone {
             self.tabs.clear();
             self.active = 0;
         }
         let first = self.tabs.len();
-        for url in &session.tabs {
+        // Those not in front can wait until shown, titled from history.
+        let wait = settings::lock().is_on(Toggle::LoadWhenShown);
+        for (i, url) in session.tabs.iter().enumerate() {
             let ix = self.tabs.len();
             self.insert_tab(ix);
             // Not new to the user: no unseen mark.
             self.tabs[ix].fresh = false;
+            if wait && i != session.active {
+                let title = library::lock().visited(url).map(|page| page.title.clone()).unwrap_or_default();
+                self.tabs[ix].asleep = Some(Asleep { url: url.clone(), title });
+                continue;
+            }
             let view = self.create_view(ix, url, window, cx);
             view.update(cx, |view, _| view.set_hidden(true));
         }
@@ -882,7 +1116,7 @@ impl Browser {
         let urls: Vec<String> = self
             .tabs
             .iter()
-            .map(|tab| tab.view.as_ref().map(|view| view.read(cx).url()).unwrap_or_default())
+            .map(|tab| tab.url(cx).unwrap_or_default())
             .collect();
         let session = Session::new(urls.iter().map(String::as_str), self.active);
         if session.tabs.is_empty() || session == self.saved_session {
@@ -914,10 +1148,19 @@ impl Browser {
             self.active + 1
         };
         self.insert_tab(ix);
-        if let Some(url) = url {
-            self.create_view(ix, &url, window, cx);
+        // Without one, the new tab page the settings choose, with the field
+        // focused all the same, to type in.
+        let page = match url {
+            Some(url) => Some((url, false)),
+            None => new_tab_page().map(|url| (url, true)),
+        };
+        if let Some((url, _)) = &page {
+            self.create_view(ix, url, window, cx);
         }
         self.activate(ix, window, cx);
+        if page.is_some_and(|(_, field)| field) {
+            self.focus_address(window, cx);
+        }
     }
 
     /// Opens `url` in a new tab after the active one, which stays in front:
@@ -929,7 +1172,7 @@ impl Browser {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let page = tab.view.as_ref().map(|view| view.read(cx).url()).unwrap_or_default();
+        let page = tab.url(cx).unwrap_or_default();
         let opener = (tab.id, page_of(&page));
         let mut ix = self.active + 1;
         while self.tabs.get(ix).is_some_and(|tab| tab.opener.as_ref() == Some(&opener)) {
@@ -950,6 +1193,9 @@ impl Browser {
             Tab {
                 id: self.next_tab_id,
                 view: None,
+                asleep: None,
+                // Behind the tab in front until shown (`activate`).
+                left: Some(Instant::now()),
                 opener: None,
                 visited: None,
                 typed: false,
@@ -967,8 +1213,7 @@ impl Browser {
         let Some(url) = self
             .tabs
             .get(ix)
-            .and_then(|tab| tab.view.as_ref())
-            .map(|view| view.read(cx).url())
+            .and_then(|tab| tab.url(cx))
             .filter(|url| !url.is_empty())
         else {
             return;
@@ -1032,7 +1277,8 @@ impl Browser {
             }
             if !search.is_empty() {
                 let label = format!(
-                    "Search Google for “{}”",
+                    "Search {} for “{}”",
+                    Searcher::current().engine().name,
                     ellipsize(&search, SEARCH_LABEL_CHARS)
                 );
                 menu = menu.item(label, move |window, cx| {
@@ -1113,10 +1359,18 @@ impl Browser {
         {
             view.read(cx).exit_fullscreen();
         }
-        for (i, tab) in self.tabs.iter().enumerate() {
+        // A sleeping tab wakes: its page loads again.
+        if self.tabs[ix].view.is_none()
+            && let Some(asleep) = self.tabs[ix].asleep.take()
+        {
+            self.create_view(ix, &asleep.url, window, cx);
+        }
+        let now = Instant::now();
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
             if let Some(view) = &tab.view {
                 view.update(cx, |view, _| view.set_hidden(i != ix));
             }
+            tab.left = if i == ix { None } else { tab.left.or(Some(now)) };
         }
         self.active = ix;
         self.sync_keep_awake(window, cx);
@@ -1230,6 +1484,13 @@ impl Browser {
 
     /// What tab `ix` shows before its title (see `TabIcon`).
     fn tab_icon(&self, ix: usize, cx: &App) -> TabIcon {
+        // A sleeping tab: its site's favicon, as kept for suggestions.
+        if let (None, Some(asleep)) = (&self.tabs[ix].view, &self.tabs[ix].asleep) {
+            return Url::parse(&asleep.url)
+                .ok()
+                .and_then(|url| url.host_str().and_then(|host| favicons::lock().get(host)))
+                .map_or(TabIcon::None, TabIcon::Favicon);
+        }
         let Some(view) = self.tabs[ix].view.as_ref().map(|view| view.read(cx)) else {
             return TabIcon::None;
         };
@@ -1418,7 +1679,7 @@ impl Browser {
             let before = self.tabs.get(ix).map(|tab| tab.id);
             self.tab_widths.closed(tab.id, width + TAB_GAP, before, now);
         }
-        if let Some(url) = tab.view.map(|view| view.read(cx).url()).filter(|url| !url.is_empty()) {
+        if let Some(url) = tab.url(cx).filter(|url| !url.is_empty()) {
             if self.closed.len() == CLOSED_TABS_KEPT {
                 self.closed.remove(0);
             }
@@ -1474,9 +1735,7 @@ impl Browser {
     /// Shows one of the browser's pages (`pages.rs`): in the tab that has it
     /// already, reloaded, or else in a new tab.
     fn show_page(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let showing = self.tabs.iter().position(|tab| {
-            tab.view.as_ref().is_some_and(|view| view.read(cx).url().starts_with(url))
-        });
+        let showing = self.tabs.iter().position(|tab| tab.url(cx).is_some_and(|shown| shown.starts_with(url)));
         match showing {
             Some(ix) => {
                 if let Some(view) = &self.tabs[ix].view {
@@ -1550,7 +1809,11 @@ impl Browser {
     /// field's text changed (which leaves the caret at its end).
     fn sync_address(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let text = match self.active_view() {
-            Some(view) if self.address_focused(window, cx) => view.read(cx).url(),
+            // Without tracking parameters, so it copies without them.
+            Some(view) if self.address_focused(window, cx) => {
+                let url = view.read(cx).url();
+                if settings::lock().is_on(Toggle::CleanLinks) { crate::privacy::clean_url(&url) } else { url }
+            }
             Some(_) => self.tabs[self.active].title(cx),
             None => String::new(),
         };
@@ -1656,7 +1919,7 @@ impl Browser {
             && !std::mem::take(&mut self.omnibox.deleting);
         let suggestions = {
             let library = library::lock();
-            suggest::suggest(&text, complete, &library.history, library::now())
+            suggest::suggest(&text, complete, &library.history, library::now(), &Searcher::current())
         };
         let completion = suggestions.completion.clone();
         self.omnibox = Omnibox {
@@ -1680,7 +1943,7 @@ impl Browser {
     fn show_most_visited(&mut self, cx: &mut Context<Self>) {
         let rows = {
             let library = library::lock();
-            suggest::most_visited(&library.history, library::now())
+            suggest::most_visited(&library.history, library::now(), &Searcher::current())
         };
         self.omnibox = Omnibox {
             suggestions: Suggestions {
@@ -1784,11 +2047,11 @@ impl Browser {
             let now = library::now();
             if most_visited {
                 Suggestions {
-                    rows: suggest::most_visited(&library.history, now),
+                    rows: suggest::most_visited(&library.history, now, &Searcher::current()),
                     completion: String::new(),
                 }
             } else {
-                suggest::suggest(&typed, completing, &library.history, now)
+                suggest::suggest(&typed, completing, &library.history, now, &Searcher::current())
             }
         };
         let rows = suggestions.rows.len();
@@ -1848,6 +2111,15 @@ impl Browser {
     /// same for the sites visited most, where Escape first takes the
     /// selection away.
     fn intercept_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The settings page takes a shortcut's new keys: they go to it
+        // alone (Chromium gets them from the compositor), not to the
+        // shortcuts they'd run.
+        if crate::keys::recording()
+            && self.active_view().is_some_and(|view| view.read(cx).url().starts_with(pages::SETTINGS_URL))
+        {
+            cx.stop_propagation();
+            return;
+        }
         if !self.address_focused(window, cx) {
             return;
         }
@@ -1987,6 +2259,10 @@ impl Browser {
                 )
                 .child(icon_slot)
                 .child(div().flex_1().min_w_0().truncate().child(text))
+                // A keyword's search names its engine.
+                .when_some(row.engine.clone(), |this, engine| {
+                    this.child(div().flex_none().text_color(look.disabled).child(format!("Search {engine}")))
+                })
                 .into_any_element()
         });
         let popup = div()
@@ -2925,6 +3201,13 @@ impl Render for Browser {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.fresh = false;
         }
+        // Another search engine chosen: the field's hint names it.
+        let engine = settings::lock().search_engine().to_string();
+        if engine != self.search_engine {
+            self.search_engine = engine;
+            let hint = placeholder(&Searcher::current().engine().name);
+            self.address.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+        }
         // A download ending redraws the windows (see `toolbar::changed`).
         if !self.parked.is_empty() {
             let downloads = downloads::lock();
@@ -3178,6 +3461,34 @@ impl Render for Browser {
                             cx.listener(|this, _, window, cx| this.open_tab(None, window, cx)),
                         ))
                     })
+                    .when(shown.dark_pages, |this| {
+                        let tint = shown.dark.then_some(look.accent);
+                        this.child(toolbar::tinted_icon_button("dark-pages", Icon::DarkPages, true, tint, &look).on_click(
+                            cx.listener(|_, _, _, cx| {
+                                crate::dark::toggle();
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when(shown.ad_block_site, |this| {
+                        // The site in front's, where it's a site.
+                        let host = self
+                            .active_view()
+                            .and_then(|view| Url::parse(&view.read(cx).url()).ok())
+                            .filter(|url| matches!(url.scheme(), "http" | "https"))
+                            .and_then(|url| url.host_str().map(str::to_string));
+                        let skipped = host.as_deref().is_some_and(|host| settings::lock().skips_ad_block(host));
+                        let glyph = if skipped { Icon::AdBlockOff } else { Icon::AdBlock };
+                        this.child(icon_button("ad-block-site", glyph, host.is_some(), &look).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let Some(host) = &host else { return };
+                                settings::lock().set_ad_block_for(host, skipped);
+                                // The page again, with blocking as now set.
+                                this.with_active_view(cx, WebView::reload);
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .when(shown.downloads, |this| {
                         let tint = shown.new_download.then_some(look.accent);
                         this.child(toolbar::tinted_icon_button("downloads", Icon::Downloads, true, tint, &look).on_click(
@@ -3325,6 +3636,11 @@ struct Shown {
     close_tab: bool,
     bookmark_tab: bool,
     new_tab: bool,
+    /// Dark pages' button, and whether they're on.
+    dark_pages: bool,
+    dark: bool,
+    /// Ad blocking's button for the site in front, where blocking is on.
+    ad_block_site: bool,
     /// Where shown, and the list has something in it.
     downloads: bool,
     /// A download the downloads page hasn't shown yet.
@@ -3344,6 +3660,9 @@ impl Shown {
             close_tab: settings.shown(Button::CloseTab),
             bookmark_tab: settings.shown(Button::BookmarkTab),
             new_tab: settings.shown(Button::NewTab),
+            dark_pages: settings.shown(Button::DarkPages),
+            dark: crate::dark::on(),
+            ad_block_site: settings.shown(Button::AdBlockSite) && settings.is_on(Toggle::AdBlock),
             downloads: settings.shown(Button::Downloads) && !downloads.is_empty(),
             new_download: downloads.unseen(),
             bookmarks: settings.shown(Button::Bookmarks),
@@ -3358,7 +3677,7 @@ impl Shown {
 
     /// The buttons in the right pill, settings included.
     fn right(&self) -> usize {
-        1 + [self.new_tab, self.downloads, self.bookmarks, self.history]
+        1 + [self.new_tab, self.dark_pages, self.ad_block_site, self.downloads, self.bookmarks, self.history]
             .into_iter()
             .filter(|&shown| shown)
             .count()

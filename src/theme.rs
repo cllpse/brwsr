@@ -136,7 +136,12 @@ fn apply(cx: &mut App) {
         theme.font_family = look.font_family.clone();
     });
     crate::pages::set_font(&look.font_family, crate::toolbar::text_size(&look));
-    crate::pages::set_accent(look.accent);
+    crate::pages::set_colors(
+        look.accent,
+        omarchy.color("green"),
+        omarchy.color("red"),
+        omarchy.color("dark_foreground"),
+    );
     cx.set_global(look);
     cx.refresh_windows();
 }

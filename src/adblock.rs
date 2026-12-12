@@ -23,7 +23,12 @@
 //! which need uBlock Origin's resource files; procedural filters other than
 //! plain CSS selectors (`:has-text(...)`, ...); turning blocking off per site.
 //!
-//! `BRWSR_NO_ADBLOCK=1` turns it all off.
+//! The settings turn blocking off and on, at once ([`Toggle::AdBlock`]);
+//! `BRWSR_NO_ADBLOCK=1` turns it all off, lists included.
+//!
+//! The same request context strips cookies from third-party ad requests and
+//! marks requests with Global Privacy Control, blocking or not (see
+//! privacy.rs).
 
 use ::adblock::{
     Engine, FilterSet,
@@ -32,6 +37,7 @@ use ::adblock::{
     lists::{FilterFormat, ParseOptions},
     request::Request as Check,
 };
+use crate::settings::{self, Toggle};
 use cef::*;
 use std::{
     cell::RefCell,
@@ -102,7 +108,12 @@ const MARKER: &str = "\u{1}brwsr-adblock:";
 /// The engine in use; replaced whole when the lists change.
 static ENGINE: RwLock<Option<Arc<Engine>>> = RwLock::new(None);
 
+/// The engine, while blocking is on.
 fn engine() -> Option<Arc<Engine>> {
+    installed().filter(|_| settings::live(Toggle::AdBlock))
+}
+
+fn installed() -> Option<Arc<Engine>> {
     ENGINE.read().ok()?.clone()
 }
 
@@ -136,7 +147,7 @@ fn keep_up_to_date(dir: &Path) {
             .filter_map(|list| modified(&dir.join(list.file)))
             .max()
             .is_some_and(|newest| modified(&saved).is_none_or(|saved| newest > saved));
-        if (engine().is_none() || downloaded || lists_newer)
+        if (installed().is_none() || downloaded || lists_newer)
             && let Some(engine) = build_engine(dir)
         {
             save_engine(&engine, &saved);
@@ -336,12 +347,25 @@ wrap_resource_request_handler! {
     }
 }
 
+// A request that goes out changed: to a clean address (tracking parameters
+// removed), marked with Global Privacy Control, without cookies.
 wrap_resource_request_handler! {
-    struct RewriteRequest {
-        url: String,
+    struct ChangeRequest {
+        url: Option<String>,
+        gpc: bool,
+        no_cookies: bool,
     }
 
     impl ResourceRequestHandler {
+        fn cookie_access_filter(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+        ) -> Option<CookieAccessFilter> {
+            self.no_cookies.then(crate::privacy::NoCookies::new)
+        }
+
         fn on_before_resource_load(
             &self,
             _browser: Option<&mut Browser>,
@@ -350,7 +374,12 @@ wrap_resource_request_handler! {
             _callback: Option<&mut Callback>,
         ) -> ReturnValue {
             if let Some(request) = request {
-                request.set_url(Some(&self.url.as_str().into()));
+                if let Some(url) = &self.url {
+                    request.set_url(Some(&url.as_str().into()));
+                }
+                if self.gpc {
+                    crate::privacy::mark(request);
+                }
             }
             ReturnValue::CONTINUE
         }
@@ -400,7 +429,6 @@ wrap_request_context_handler! {
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
             let request = request?;
-            let engine = engine()?;
             let url = string(&request.url());
             if !is_web(&url) {
                 return None;
@@ -408,24 +436,31 @@ wrap_request_context_handler! {
             let kind = request_kind(request.resource_type());
             // Requests count as from the tab's page (like Brave), else from
             // whoever made them (a service worker's site).
-            let source = match kind {
-                None => url.clone(),
-                Some(_) => browser
-                    .and_then(|browser| browser.main_frame())
-                    .map(|frame| string(&frame.url()))
-                    .filter(|url| is_web(url))
-                    .or_else(|| request_initiator.map(|origin| origin.to_string()))
-                    .unwrap_or_default(),
-            };
+            let page = browser
+                .and_then(|browser| browser.main_frame())
+                .map(|frame| string(&frame.url()))
+                .filter(|url| is_web(url))
+                .or_else(|| request_initiator.map(|origin| origin.to_string()))
+                .unwrap_or_default();
+            let source = if kind.is_none() { url.clone() } else { page.clone() };
             let method = string(&request.method()).to_ascii_lowercase();
-            match verdict(&engine, &url, &source, kind, &method) {
-                Verdict::Allow => None,
+            let verdict = match engine() {
+                Some(engine) if !skipped(&page) => verdict(&engine, &url, &source, kind, &method),
+                _ => Verdict::Allow,
+            };
+            let gpc = crate::privacy::gpc();
+            let no_cookies = kind.is_some()
+                && settings::live(Toggle::StripAdCookies)
+                && crate::privacy::strips_cookies(&url, &page);
+            match verdict {
                 Verdict::Block => Some(BlockRequest::new()),
                 // Loading a page again would drop a form's data.
                 Verdict::Rewrite(url) if kind.is_none() && method == "get" => {
                     Some(ReloadClean::new(url))
                 }
-                Verdict::Rewrite(url) => Some(RewriteRequest::new(url)),
+                Verdict::Rewrite(url) => Some(ChangeRequest::new(Some(url), gpc, no_cookies)),
+                Verdict::Allow if gpc || no_cookies => Some(ChangeRequest::new(None, gpc, no_cookies)),
+                Verdict::Allow => None,
             }
         }
     }
@@ -436,12 +471,9 @@ thread_local! {
 }
 
 /// The request context for tabs: the global one (same profile, cookies and
-/// cache), with requests checked against the lists. `None` (use the global
-/// one) when blocking is off. Call on CEF's UI thread.
+/// cache), with requests checked against the lists, and changed as the
+/// settings say (see privacy.rs). Call on CEF's UI thread.
 pub fn request_context() -> Option<RequestContext> {
-    if !enabled() {
-        return None;
-    }
     CONTEXT.with_borrow_mut(|context| {
         if context.is_none() {
             *context = request_context_get_global_context().and_then(|mut global| {
@@ -572,6 +604,14 @@ fn json(value: impl serde::Serialize) -> String {
     serde_json::to_string(&value).unwrap_or_else(|_| "null".into())
 }
 
+/// Whether blocking is off for `page`'s site, in the settings.
+fn skipped(page: &str) -> bool {
+    url::Url::parse(page)
+        .ok()
+        .and_then(|page| page.host_str().map(settings::ad_block_skips))
+        .unwrap_or(false)
+}
+
 /// Hides what the lists say to on the page `frame` started loading. Call
 /// from `on_load_start`.
 pub fn on_load_start(frame: &mut Frame) {
@@ -580,6 +620,14 @@ pub fn on_load_start(frame: &mut Frame) {
     };
     let url = string(&frame.url());
     if !is_web(&url) {
+        return;
+    }
+    // The tab's page, which a frame inside it counts as, as its requests do.
+    let page = frame
+        .browser()
+        .and_then(|browser| browser.main_frame())
+        .map_or_else(|| url.clone(), |main| string(&main.url()));
+    if skipped(&page) {
         return;
     }
     let resources = engine.url_cosmetic_resources(&url);

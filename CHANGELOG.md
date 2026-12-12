@@ -2,6 +2,24 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
+## Unreleased
+
+- **DuckDuckGo searches**, instead of Google, and the start page is its front page (or a blank page). Add any engine in Settings with a name, a keyword and its address.
+- **Keywords** search another engine once: `w Copenhagen` or `Copenhagen !w` searches Wikipedia, `g` Google, `gh` GitHub, `aw` the Arch Wiki, and 25 more, listed in Settings.
+- **Less tracking, nothing broken.** Ads on other sites get no cookies, so they can't follow you from site to site; sites are told you don't want your data sold or shared (Global Privacy Control); and Chromium no longer calls Google to check for AI Mode, look up forms, ask the time or report on Google's sites, nor sends link pings or offers the Privacy Sandbox's ad APIs. Ad blocking can be turned off and on in Settings. Each is on by default and can be turned off there.
+- **Tooltips**: a page's tooltip shows by the pointer.
+- **Sites only on `http://` open again.** Chromium 158 turned on HTTPS-First's balanced mode by itself, which asks before such a site on a warning page brwsr doesn't have, so they ended on an error page. Now `http://` tries `https://` first and quietly falls back, as Chrome does, and can be turned off in Settings.
+- **Sleeping tabs**: a tab not looked at for 10 minutes frees its memory and loads again when shown. Tabs restored at start load when first shown.
+- **Ad blocking off for a site**, with the toolbar's new shield button; Settings lists those sites.
+- **Dark pages**: pages without a dark look can be darkened while the theme is dark, or by a toolbar button (hidden until shown in Settings) or a key.
+- **New tab page**: a new tab can open the search engine, the sites visited most, or an address.
+- **Keys** can be changed in Settings.
+- **Clean addresses**: the Smart Search field leaves tracking parameters out, so copied links are clean.
+- **No autoplay** until you click in a page, and smooth scrolling can be turned off (both on restart).
+- History keeps a page for 90 days after its last visit.
+- **Settings, regrouped**: Toolbar, Search, Privacy, Tabs, Pages, Keys and Extensions, in a column of rounded tables with quieter descriptions, the keywords in a grid, and an "On restart" tag on the settings that wait for one.
+- The history, bookmarks, downloads and settings pages' buttons are pills in the theme's colors: green for the main action, red for removing, gray for the rest.
+
 ## 0.16.9 (12 December 2026)
 
 - An incognito window's tabs are on a pill of the theme's text color, a mask before them, instead of in a capsule.

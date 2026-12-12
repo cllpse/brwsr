@@ -1,15 +1,23 @@
 //! Settings, kept in `<data>/settings.json` and changed at brwsr://settings
 //! (see `pages.rs`): where the toolbar is, whether it's displayed on top of
 //! the page and how it shows there, which of its buttons show, the pages'
-//! zoom, and whether Proton Pass is installed (see `extensions.rs`).
+//! zoom, whether Proton Pass is installed (see `extensions.rs`), what's
+//! held back from Google and other trackers (see `privacy.rs`), the search
+//! engine (see `engines.rs`), whether pages' tooltips show, tabs' sleep,
+//! the new tab page, dark pages, the sites ad blocking leaves alone, and
+//! the keys.
 //!
 //! What's saved is the buttons hidden, so a button added later shows until
-//! hidden. The settings button itself always shows: it's the way back to
+//! hidden; one added hidden (`Button::shown_by_default`) is saved shown. The settings button itself always shows: it's the way back to
 //! this page. CEF's IO thread changes them for the page; GPUI's thread reads
 //! them as it draws the toolbar, and redraws when they change.
 
 use serde::{Deserialize, Serialize};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::collections::BTreeMap;
+use std::sync::{
+    LazyLock, Mutex, MutexGuard, RwLock,
+    atomic::{AtomicU32, Ordering},
+};
 
 const FILE: &str = "settings.json";
 
@@ -29,18 +37,24 @@ pub enum Button {
     CloseTab,
     /// The bookmark toggle that shows on the hovered active tab.
     BookmarkTab,
+    /// Dark pages on or off (see `dark.rs`). Hidden until shown.
+    DarkPages,
+    /// Ad blocking on or off for the site in front.
+    AdBlockSite,
 }
 
 impl Button {
     /// In the order the settings page lists them: the toolbar's, left to
     /// right.
-    pub const ALL: [Button; 9] = [
+    pub const ALL: [Button; 11] = [
         Button::Back,
         Button::Forward,
         Button::Reload,
         Button::CloseTab,
         Button::BookmarkTab,
         Button::NewTab,
+        Button::DarkPages,
+        Button::AdBlockSite,
         Button::Downloads,
         Button::Bookmarks,
         Button::History,
@@ -58,7 +72,14 @@ impl Button {
             Button::History => "history",
             Button::CloseTab => "close-tab",
             Button::BookmarkTab => "bookmark-tab",
+            Button::DarkPages => "dark-pages",
+            Button::AdBlockSite => "ad-block-site",
         }
+    }
+
+    /// Whether it shows until hidden, else it's hidden until shown.
+    fn shown_by_default(self) -> bool {
+        self != Button::DarkPages
     }
 
     pub fn from_key(key: &str) -> Option<Button> {
@@ -82,10 +103,114 @@ pub enum Toggle {
     /// The tabs open when brwsr last closed opened again as it starts (see
     /// `session.rs`). Off, as in Chrome, where Ctrl+Shift+T reopens them.
     RestoreTabs,
+    // Chromium's own calls to Google, held back unless turned off. Chromium
+    // reads them as brwsr starts (see `privacy::switches`).
+    /// No check whether Google's AI Mode is available.
+    NoAiModeCheck,
+    /// No fingerprints of pages' forms sent to Google's autofill server.
+    NoAutofillLookups,
+    /// No asking Google the time.
+    NoNetworkClock,
+    /// No reports of failed connections to Google's sites.
+    NoReliabilityReports,
+    /// No `<a ping>` requests.
+    NoLinkPings,
+    /// No Privacy Sandbox ad APIs: Topics, Protected Audience, Attribution
+    /// Reporting.
+    NoAdApis,
+    // Changed at once.
+    /// Third-party ad and analytics requests go without cookies (see
+    /// `privacy::strips_cookies`).
+    StripAdCookies,
+    /// Global Privacy Control: `Sec-GPC: 1` and
+    /// `navigator.globalPrivacyControl`.
+    Gpc,
+    /// Ad and tracker blocking (see `adblock.rs`).
+    AdBlock,
+    /// The home page is the search engine's, else a blank page.
+    HomeFollowsEngine,
+    /// A search engine's keyword before a search searches it once (see
+    /// `engines.rs`).
+    Keywords,
+    /// Pages' tooltips show by the pointer.
+    Tooltips,
+    /// Pages without a dark look of their own are darkened while the theme
+    /// is dark (see `dark.rs`). Off unless turned on.
+    DarkPages,
+    /// Tabs not looked at for `SLEEP_AFTER` give up their page's process,
+    /// and load it again when shown (see `browser.rs`).
+    SleepTabs,
+    /// Tabs opened again as brwsr starts load only when first shown.
+    LoadWhenShown,
+    /// The address field leaves tracking parameters out of the page's
+    /// address, so it copies without them (see `privacy::clean_url`).
+    CleanLinks,
+    // Read as brwsr starts.
+    /// Chromium's animated scrolling with a wheel.
+    SmoothScrolling,
+    /// No sound or video starts before the page is clicked.
+    BlockAutoplay,
+    /// `http://` addresses try `https://` first, and fall back.
+    HttpsUpgrade,
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 4] = [Toggle::OnTop, Toggle::Shrink, Toggle::ProtonPass, Toggle::RestoreTabs];
+    pub const ALL: [Toggle; 23] = [
+        Toggle::OnTop,
+        Toggle::Shrink,
+        Toggle::ProtonPass,
+        Toggle::RestoreTabs,
+        Toggle::NoAiModeCheck,
+        Toggle::NoAutofillLookups,
+        Toggle::NoNetworkClock,
+        Toggle::NoReliabilityReports,
+        Toggle::NoLinkPings,
+        Toggle::NoAdApis,
+        Toggle::StripAdCookies,
+        Toggle::Gpc,
+        Toggle::AdBlock,
+        Toggle::HomeFollowsEngine,
+        Toggle::Keywords,
+        Toggle::Tooltips,
+        Toggle::DarkPages,
+        Toggle::SleepTabs,
+        Toggle::LoadWhenShown,
+        Toggle::CleanLinks,
+        Toggle::SmoothScrolling,
+        Toggle::BlockAutoplay,
+        Toggle::HttpsUpgrade,
+    ];
+
+    /// Chromium's own calls to Google, which take effect when brwsr starts.
+    pub const GOOGLE_CALLS: [Toggle; 6] = [
+        Toggle::NoAiModeCheck,
+        Toggle::NoAutofillLookups,
+        Toggle::NoNetworkClock,
+        Toggle::NoReliabilityReports,
+        Toggle::NoLinkPings,
+        Toggle::NoAdApis,
+    ];
+
+    /// Whether it's a Chromium switch or loads an extension, which Chromium
+    /// reads only as it starts (see `cef_app.rs`).
+    pub fn on_restart(self) -> bool {
+        Toggle::GOOGLE_CALLS.contains(&self)
+            || matches!(self, Toggle::ProtonPass | Toggle::HttpsUpgrade | Toggle::SmoothScrolling | Toggle::BlockAutoplay)
+    }
+
+    /// Whether it's on until turned off: those saved in `Saved::off`. The
+    /// rest but the first four are saved in `Saved::on`.
+    fn on_by_default(self) -> bool {
+        !matches!(
+            self,
+            Toggle::OnTop | Toggle::Shrink | Toggle::ProtonPass | Toggle::RestoreTabs | Toggle::DarkPages
+        )
+    }
+
+    /// Its bit in `LIVE`.
+    fn bit(self) -> u32 {
+        1 << Toggle::ALL.iter().position(|&toggle| toggle == self).unwrap_or(0)
+    }
 
     /// Its name in the settings page's requests.
     pub fn key(self) -> &'static str {
@@ -94,11 +219,62 @@ impl Toggle {
             Toggle::Shrink => "shrink",
             Toggle::ProtonPass => "proton-pass",
             Toggle::RestoreTabs => "restore-tabs",
+            Toggle::NoAiModeCheck => "no-ai-mode-check",
+            Toggle::NoAutofillLookups => "no-autofill-lookups",
+            Toggle::NoNetworkClock => "no-network-clock",
+            Toggle::NoReliabilityReports => "no-reliability-reports",
+            Toggle::NoLinkPings => "no-link-pings",
+            Toggle::NoAdApis => "no-ad-apis",
+            Toggle::StripAdCookies => "strip-ad-cookies",
+            Toggle::Gpc => "gpc",
+            Toggle::AdBlock => "ad-block",
+            Toggle::HomeFollowsEngine => "home-follows-engine",
+            Toggle::Keywords => "keywords",
+            Toggle::Tooltips => "tooltips",
+            Toggle::DarkPages => "dark-pages",
+            Toggle::SleepTabs => "sleep-tabs",
+            Toggle::LoadWhenShown => "load-when-shown",
+            Toggle::CleanLinks => "clean-links",
+            Toggle::SmoothScrolling => "smooth-scrolling",
+            Toggle::BlockAutoplay => "block-autoplay",
+            Toggle::HttpsUpgrade => "https-upgrade",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Toggle> {
         Toggle::ALL.into_iter().find(|toggle| toggle.key() == key)
+    }
+}
+
+/// How long a tab goes unlooked at before it sleeps (`Toggle::SleepTabs`):
+/// 10 minutes, as asked; shorter than Edge's default of 30 (since Edge 100,
+/// down from 2 hours), which comes back to a reload more often but frees
+/// memory sooner.
+pub const SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// What a new tab opens.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum NewTabPage {
+    /// Nothing: the field, to type in.
+    #[default]
+    Blank,
+    /// The search engine's front page.
+    Engine,
+    /// The sites visited most (brwsr://newtab).
+    MostVisited,
+    /// An address given in the settings.
+    Address(String),
+}
+
+impl NewTabPage {
+    /// Its name in `settings.json` and the settings page's requests.
+    pub fn key(&self) -> &'static str {
+        match self {
+            NewTabPage::Blank => "blank",
+            NewTabPage::Engine => "engine",
+            NewTabPage::MostVisited => "most-visited",
+            NewTabPage::Address(_) => "address",
+        }
     }
 }
 
@@ -203,6 +379,88 @@ struct Saved {
     /// Whether last time's tabs open as brwsr starts (`Toggle::RestoreTabs`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     restore_tabs: bool,
+    /// The keys of the toggles on until turned off (`Toggle::on_by_default`)
+    /// that are turned off. Unknown ones (from a later version) are kept.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    off: Vec<String>,
+    /// The search engine: `custom:<keyword>` for one added here, else
+    /// DuckDuckGo (see `engines.rs`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    search_engine: String,
+    /// Search engines added in the settings, in the order added.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    custom_engines: Vec<CustomEngine>,
+    /// The keys of the buttons hidden until shown that are shown, and of the
+    /// toggles off until turned on that are on (but the first four, which
+    /// have their own).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    shown: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    on: Vec<String>,
+    /// A `NewTabPage`'s key, and the address for `address`. Unknown is
+    /// `Blank`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    new_tab: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    new_tab_address: String,
+    /// The sites (registrable domains) ad blocking leaves alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    no_ad_block: Vec<String>,
+    /// Keys changed from their defaults: a shortcut's name, and its keys in
+    /// GPUI's notation (`ctrl-shift-t`), none to have none (see `keys.rs`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    keys: BTreeMap<String, Vec<String>>,
+}
+
+/// A search engine added in the settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomEngine {
+    pub name: String,
+    /// Typed before a search, searches it once (see `engines.rs`).
+    pub keyword: String,
+    /// The search's address, with `%s` where the search goes.
+    pub url: String,
+}
+
+/// The search engine chosen unless one added here is.
+pub const DEFAULT_ENGINE: &str = "duckduckgo";
+
+/// The prefix of an added engine's key in `Saved::search_engine`.
+const CUSTOM: &str = "custom:";
+
+/// What the toggles are, for CEF's threads, which check some for every
+/// request: a bit each (`Toggle::bit`), as last saved or read.
+static LIVE: AtomicU32 = AtomicU32::new(0);
+
+/// Whether `toggle` is on, without taking the settings' lock: for CEF's IO
+/// thread, as it checks each request.
+pub fn live(toggle: Toggle) -> bool {
+    LazyLock::force(&SETTINGS);
+    LIVE.load(Ordering::Relaxed) & toggle.bit() != 0
+}
+
+/// The sites ad blocking leaves alone, as last saved or read, for CEF's IO
+/// thread.
+static NO_AD_BLOCK: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// Whether ad blocking leaves the site of `host` alone, without taking the
+/// settings' lock.
+pub fn ad_block_skips(host: &str) -> bool {
+    LazyLock::force(&SETTINGS);
+    let site = site_of(host);
+    NO_AD_BLOCK.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&site)
+}
+
+/// The site of `host`: its registrable domain (`news.example.co.uk` is
+/// `example.co.uk`), or the host itself where it has none (an IP address,
+/// `localhost`).
+pub fn site_of(host: &str) -> String {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    // An address's last parts aren't a domain.
+    if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') {
+        return host;
+    }
+    psl::domain_str(&host).unwrap_or(&host).to_string()
 }
 
 pub struct Settings {
@@ -212,10 +470,12 @@ pub struct Settings {
 }
 
 static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
-    Mutex::new(Settings {
+    let settings = Settings {
         saved: crate::library::read(FILE),
         persist: true,
-    })
+    };
+    settings.publish();
+    Mutex::new(settings)
 });
 
 /// How often `watch` looks for changes another brwsr saved.
@@ -243,6 +503,7 @@ pub fn watch() {
             let mut settings = lock();
             if serde_json::to_vec(&saved).ok() != serde_json::to_vec(&settings.saved).ok() {
                 settings.saved = saved;
+                settings.publish();
                 drop(settings);
                 crate::toolbar::changed();
             }
@@ -260,7 +521,11 @@ pub fn lock() -> MutexGuard<'static, Settings> {
 
 impl Settings {
     pub fn shown(&self, button: Button) -> bool {
-        !self.saved.hidden.iter().any(|key| key == button.key())
+        if button.shown_by_default() {
+            !self.saved.hidden.iter().any(|key| key == button.key())
+        } else {
+            self.saved.shown.iter().any(|key| key == button.key())
+        }
     }
 
     pub fn is_on(&self, toggle: Toggle) -> bool {
@@ -273,6 +538,8 @@ impl Settings {
             Toggle::Shrink => self.saved.shrink,
             Toggle::ProtonPass => self.saved.proton_pass.unwrap_or(false),
             Toggle::RestoreTabs => self.saved.restore_tabs,
+            toggle if toggle.on_by_default() => !self.saved.off.iter().any(|key| key == toggle.key()),
+            toggle => self.saved.on.iter().any(|key| key == toggle.key()),
         }
     }
 
@@ -345,8 +612,171 @@ impl Settings {
             Toggle::Shrink => self.saved.shrink = on,
             Toggle::ProtonPass => self.saved.proton_pass = Some(on),
             Toggle::RestoreTabs => self.saved.restore_tabs = on,
+            toggle => {
+                // The list of those that differ from their default.
+                let list = if toggle.on_by_default() { &mut self.saved.off } else { &mut self.saved.on };
+                if on == toggle.on_by_default() {
+                    list.retain(|key| key != toggle.key());
+                } else {
+                    list.push(toggle.key().to_string());
+                }
+            }
         }
         self.save();
+    }
+
+    /// What a new tab opens.
+    pub fn new_tab(&self) -> NewTabPage {
+        match self.saved.new_tab.as_str() {
+            "engine" => NewTabPage::Engine,
+            "most-visited" => NewTabPage::MostVisited,
+            "address" if !self.saved.new_tab_address.is_empty() => {
+                NewTabPage::Address(self.saved.new_tab_address.clone())
+            }
+            _ => NewTabPage::Blank,
+        }
+    }
+
+    /// Chooses what a new tab opens: a `NewTabPage`'s key, and for
+    /// `address` the address (made one from what's typed by `to_url`), or
+    /// says why it can't be.
+    pub fn set_new_tab(&mut self, key: &str, address: &str, to_url: impl Fn(&str) -> String) -> Result<(), &'static str> {
+        match key {
+            "blank" | "engine" | "most-visited" => self.saved.new_tab = key.to_string(),
+            "address" => {
+                let address = address.trim();
+                if address.is_empty() {
+                    return Err("Type the address a new tab opens.");
+                }
+                self.saved.new_tab = key.to_string();
+                self.saved.new_tab_address = to_url(address);
+            }
+            _ => return Ok(()),
+        }
+        self.save();
+        Ok(())
+    }
+
+    /// The sites ad blocking leaves alone, in the order added.
+    pub fn ad_block_skipped(&self) -> &[String] {
+        &self.saved.no_ad_block
+    }
+
+    /// Whether ad blocking leaves `host`'s site alone.
+    pub fn skips_ad_block(&self, host: &str) -> bool {
+        let site = site_of(host);
+        self.saved.no_ad_block.contains(&site)
+    }
+
+    /// Turns ad blocking on or off for `host`'s site.
+    pub fn set_ad_block_for(&mut self, host: &str, on: bool) {
+        let site = site_of(host);
+        if site.is_empty() || on != self.skips_ad_block(&site) {
+            return;
+        }
+        if on {
+            self.saved.no_ad_block.retain(|skipped| *skipped != site);
+        } else {
+            self.saved.no_ad_block.push(site);
+        }
+        self.save();
+    }
+
+    /// The keys changed from their defaults (see `keys.rs`).
+    pub fn keys(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.saved.keys
+    }
+
+    /// Gives shortcut `name` the keys `keys`, its defaults being `defaults`:
+    /// they're forgotten when they're its defaults again.
+    pub fn set_keys(&mut self, name: &str, keys: Vec<String>, defaults: &[&str]) {
+        let same = keys.len() == defaults.len() && keys.iter().zip(defaults).all(|(key, default)| key == default);
+        let changed = if same {
+            self.saved.keys.remove(name).is_some()
+        } else {
+            self.saved.keys.insert(name.to_string(), keys.clone()) != Some(keys)
+        };
+        if changed {
+            self.save();
+        }
+    }
+
+    /// The search engine's key: `DEFAULT_ENGINE`, or `custom:<keyword>`
+    /// for an added one that's still there.
+    pub fn search_engine(&self) -> &str {
+        let chosen = &self.saved.search_engine;
+        match chosen.strip_prefix(CUSTOM) {
+            Some(keyword) if self.saved.custom_engines.iter().any(|engine| engine.keyword == keyword) => chosen,
+            _ => DEFAULT_ENGINE,
+        }
+    }
+
+    /// Chooses the search engine by its key (see `search_engine`); another
+    /// key is ignored.
+    pub fn set_search_engine(&mut self, key: &str) {
+        let known = key == DEFAULT_ENGINE
+            || key
+                .strip_prefix(CUSTOM)
+                .is_some_and(|keyword| self.saved.custom_engines.iter().any(|engine| engine.keyword == keyword));
+        if !known || key == self.search_engine() {
+            return;
+        }
+        self.saved.search_engine = if key == DEFAULT_ENGINE { String::new() } else { key.to_string() };
+        self.save();
+    }
+
+    /// The engines added here, in the order added.
+    pub fn custom_engines(&self) -> &[CustomEngine] {
+        &self.saved.custom_engines
+    }
+
+    /// Adds a search engine, or says why it can't be: `taken` is whether a
+    /// keyword is another engine's already (see `engines::taken`).
+    pub fn add_engine(&mut self, engine: CustomEngine, taken: impl Fn(&str) -> bool) -> Result<(), &'static str> {
+        let engine = CustomEngine {
+            name: engine.name.trim().to_string(),
+            keyword: engine.keyword.trim().trim_start_matches('!').to_lowercase(),
+            url: engine.url.trim().to_string(),
+        };
+        if engine.name.is_empty() {
+            return Err("Give it a name.");
+        }
+        if engine.keyword.is_empty() || engine.keyword.contains(char::is_whitespace) {
+            return Err("Give it a keyword, without spaces.");
+        }
+        if taken(&engine.keyword) || self.saved.custom_engines.iter().any(|other| other.keyword == engine.keyword) {
+            return Err("Another engine has that keyword.");
+        }
+        let web = engine.url.starts_with("https://") || engine.url.starts_with("http://");
+        if !web || !engine.url.contains("%s") || url::Url::parse(&engine.url.replace("%s", "x")).is_err() {
+            return Err("The address must start with https:// and have %s where the search goes.");
+        }
+        self.saved.custom_engines.push(engine);
+        self.save();
+        Ok(())
+    }
+
+    /// Removes an added engine; if it was chosen, DuckDuckGo is again.
+    pub fn remove_engine(&mut self, keyword: &str) {
+        let before = self.saved.custom_engines.len();
+        self.saved.custom_engines.retain(|engine| engine.keyword != keyword);
+        if self.saved.custom_engines.len() != before {
+            if self.saved.search_engine.strip_prefix(CUSTOM) == Some(keyword) {
+                self.saved.search_engine.clear();
+            }
+            self.save();
+        }
+    }
+
+    /// Makes the toggles known to CEF's threads (`live`), and the sites ad
+    /// blocking leaves alone (`ad_block_skips`).
+    fn publish(&self) {
+        let bits = Toggle::ALL
+            .into_iter()
+            .filter(|&toggle| self.is_on(toggle))
+            .fold(0, |bits, toggle| bits | toggle.bit());
+        LIVE.store(bits, Ordering::Relaxed);
+        *NO_AD_BLOCK.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = self.saved.no_ad_block.clone();
     }
 
     /// Moves the toolbar; the windows follow.
@@ -382,16 +812,19 @@ impl Settings {
         if shown == self.shown(button) {
             return;
         }
-        if shown {
-            self.saved.hidden.retain(|key| key != button.key());
+        // The list of those that differ from their default.
+        let list = if button.shown_by_default() { &mut self.saved.hidden } else { &mut self.saved.shown };
+        if shown == button.shown_by_default() {
+            list.retain(|key| key != button.key());
         } else {
-            self.saved.hidden.push(button.key().to_string());
+            list.push(button.key().to_string());
         }
         self.save();
     }
 
     fn save(&self) {
         if self.persist {
+            self.publish();
             crate::library::write(FILE, &self.saved);
             crate::toolbar::changed();
         }
@@ -415,7 +848,7 @@ mod tests {
     #[test]
     fn shows_buttons_until_hidden() {
         let mut settings = Settings::in_memory();
-        assert!(Button::ALL.iter().all(|&button| settings.shown(button)));
+        assert!(Button::ALL.iter().all(|&button| settings.shown(button) == button.shown_by_default()));
         settings.set_shown(Button::CloseTab, false);
         settings.set_shown(Button::CloseTab, false);
         assert!(!settings.shown(Button::CloseTab));
@@ -507,6 +940,102 @@ mod tests {
         assert!(settings.shrinks());
         let json = serde_json::to_string(&settings.saved).unwrap();
         assert!(json.contains(r#""shrink":true"#), "{json}");
+    }
+
+    #[test]
+    fn holds_back_and_blocks_until_turned_off() {
+        let mut settings = Settings::in_memory();
+        for toggle in Toggle::GOOGLE_CALLS.into_iter().chain([Toggle::StripAdCookies, Toggle::Gpc, Toggle::AdBlock]) {
+            assert!(settings.is_on(toggle), "{toggle:?}");
+        }
+        assert!(settings.is_on(Toggle::Tooltips) && settings.is_on(Toggle::Keywords));
+        settings.set(Toggle::Gpc, false);
+        settings.set(Toggle::Gpc, false);
+        assert!(!settings.is_on(Toggle::Gpc));
+        assert_eq!(settings.saved.off, ["gpc"]);
+        settings.set(Toggle::Gpc, true);
+        assert!(settings.is_on(Toggle::Gpc) && settings.saved.off.is_empty());
+        // Files without the list, and keys from a later version.
+        let saved: Saved = serde_json::from_str(r#"{"off": ["later", "tooltips"]}"#).unwrap();
+        let settings = Settings { saved, persist: false };
+        assert!(!settings.is_on(Toggle::Tooltips) && settings.is_on(Toggle::AdBlock));
+        assert_eq!(Toggle::from_key("no-link-pings"), Some(Toggle::NoLinkPings));
+        // Each its own bit.
+        let bits: Vec<_> = Toggle::ALL.iter().map(|toggle| toggle.bit()).collect();
+        assert!(bits.iter().enumerate().all(|(i, bit)| !bits[..i].contains(bit)));
+    }
+
+    #[test]
+    fn darkens_pages_and_shows_its_button_only_once_asked() {
+        let mut settings = Settings::in_memory();
+        assert!(!settings.is_on(Toggle::DarkPages) && !settings.shown(Button::DarkPages));
+        assert!(settings.is_on(Toggle::SleepTabs) && settings.is_on(Toggle::CleanLinks));
+        settings.set(Toggle::DarkPages, true);
+        settings.set_shown(Button::DarkPages, true);
+        assert!(settings.is_on(Toggle::DarkPages) && settings.shown(Button::DarkPages));
+        assert_eq!((settings.saved.on.as_slice(), settings.saved.shown.as_slice()), (&["dark-pages".to_string()][..], &["dark-pages".to_string()][..]));
+        settings.set(Toggle::DarkPages, false);
+        settings.set_shown(Button::DarkPages, false);
+        assert!(settings.saved.on.is_empty() && settings.saved.shown.is_empty() && settings.saved.hidden.is_empty());
+    }
+
+    #[test]
+    fn skips_ad_blocking_by_site() {
+        let mut settings = Settings::in_memory();
+        settings.set_ad_block_for("news.example.co.uk", false);
+        assert!(settings.skips_ad_block("www.example.co.uk") && !settings.skips_ad_block("other.co.uk"));
+        assert_eq!(settings.ad_block_skipped(), ["example.co.uk"]);
+        settings.set_ad_block_for("example.co.uk", true);
+        assert!(settings.ad_block_skipped().is_empty());
+        assert_eq!(site_of("localhost"), "localhost");
+        assert_eq!(site_of("192.168.1.2"), "192.168.1.2");
+    }
+
+    #[test]
+    fn opens_new_tabs_blank_until_chosen() {
+        let mut settings = Settings::in_memory();
+        assert_eq!(settings.new_tab(), NewTabPage::Blank);
+        assert!(settings.set_new_tab("address", " ", |text| text.into()).is_err());
+        assert_eq!(settings.new_tab(), NewTabPage::Blank);
+        settings.set_new_tab("address", "example.com", |text| format!("https://{text}/")).unwrap();
+        assert_eq!(settings.new_tab(), NewTabPage::Address("https://example.com/".into()));
+        settings.set_new_tab("most-visited", "", |text| text.into()).unwrap();
+        assert_eq!(settings.new_tab(), NewTabPage::MostVisited);
+    }
+
+    #[test]
+    fn forgets_keys_set_back_to_their_defaults() {
+        let mut settings = Settings::in_memory();
+        settings.set_keys("new-tab", vec!["ctrl-n".into()], &["ctrl-t"]);
+        assert_eq!(settings.keys()["new-tab"], ["ctrl-n"]);
+        settings.set_keys("new-tab", vec!["ctrl-t".into()], &["ctrl-t"]);
+        assert!(settings.keys().is_empty());
+    }
+
+    #[test]
+    fn searches_duckduckgo_until_another_is_chosen() {
+        let mut settings = Settings::in_memory();
+        assert_eq!(settings.search_engine(), DEFAULT_ENGINE);
+        let engine = |name: &str, keyword: &str, url: &str| CustomEngine {
+            name: name.into(),
+            keyword: keyword.into(),
+            url: url.into(),
+        };
+        let taken = |keyword: &str| keyword == "w";
+        assert!(settings.add_engine(engine("", "s", "https://s.example/?q=%s"), taken).is_err());
+        assert!(settings.add_engine(engine("S", "w", "https://s.example/?q=%s"), taken).is_err());
+        assert!(settings.add_engine(engine("S", "s", "https://s.example/"), taken).is_err());
+        assert!(settings.add_engine(engine("S", "s", "javascript:%s"), taken).is_err());
+        assert!(settings.add_engine(engine(" Searx ", "!SX", "https://searx.example/search?q=%s"), taken).is_ok());
+        assert_eq!(settings.custom_engines()[0], engine("Searx", "sx", "https://searx.example/search?q=%s"));
+        assert!(settings.add_engine(engine("Again", "sx", "https://a.example/?q=%s"), taken).is_err());
+        settings.set_search_engine("custom:nope");
+        assert_eq!(settings.search_engine(), DEFAULT_ENGINE);
+        settings.set_search_engine("custom:sx");
+        assert_eq!(settings.search_engine(), "custom:sx");
+        settings.remove_engine("sx");
+        assert_eq!(settings.search_engine(), DEFAULT_ENGINE);
+        assert!(settings.custom_engines().is_empty());
     }
 
     #[test]

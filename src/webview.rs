@@ -283,6 +283,11 @@ impl WebView {
         self.state.borrow().url.clone()
     }
 
+    /// The tooltip under the pointer; empty for none.
+    pub fn tooltip(&self) -> String {
+        self.state.borrow().tooltip.clone()
+    }
+
     pub fn title(&self) -> String {
         self.state.borrow().title.clone()
     }
