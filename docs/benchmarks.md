@@ -26,21 +26,21 @@ brwsr 0.16.3 drew a page at 30 fps while its frames changed 2% of it or less; th
 | 4K video: CPU | While playing | 14% | 13% | $\color{red}{\downarrow\ \textsf{8\\%}}$ |
 | 4K video: power | While playing | 11.7 W | 11.9 W | $\color{darkgray}{\textsf{none}}$ |
 | Audio: CPU | Music playing in a background tab | 3.5% | 4.4% | $\color{green}{\uparrow\ \textsf{20\\%}}$ |
-| Audio: power<sup>1</sup> | Music playing in a background tab | 6.7 W | 14.1 W | $\color{green}{\uparrow\ \textsf{52\\%}}$ |
+| Audio: power<sup><b>1</b></sup> | Music playing in a background tab | 6.7 W | 14.1 W | $\color{green}{\uparrow\ \textsf{52\\%}}$ |
 | 40 tabs: load time | Opening 40 local pages at once, until all loaded | 0.7 s | 0.8 s | $\color{green}{\uparrow\ \textsf{13\\%}}$ |
 | 40 tabs: CPU after | Once loaded, at rest | 3.2% | 9.2% | $\color{green}{\uparrow\ \textsf{65\\%}}$ |
 | 40 tabs: power after | Once loaded, at rest | 10.5 W | 11.3 W | $\color{green}{\uparrow\ \textsf{7\\%}}$ |
 | 40 tabs: memory | Once loaded | 1065 MB | 1120 MB | $\color{green}{\uparrow\ \textsf{5\\%}}$ |
-| 20 sites: load time<sup>2</sup> | Opening 20 popular sites at once, until all loaded | 5.5 s | 6.8 s | $\color{green}{\uparrow\ \textsf{19\\%}}$ |
-| 20 sites: memory<sup>2</sup> | Once loaded | 2498 MB | 2837 MB | $\color{green}{\uparrow\ \textsf{12\\%}}$ |
-| Speedometer 3.1<sup>3</sup> | JavaScript and DOM work: score, three runs | 25.1, 25.6, 25.9 | 31.3, 31.7, 32.1 | $\color{red}{\downarrow\ \textsf{19\\%}}$ |
+| 20 sites: load time<sup><b>2</b></sup> | Opening 20 popular sites at once, until all loaded | 5.5 s | 6.8 s | $\color{green}{\uparrow\ \textsf{19\\%}}$ |
+| 20 sites: memory<sup><b>2</b></sup> | Once loaded | 2498 MB | 2837 MB | $\color{green}{\uparrow\ \textsf{12\\%}}$ |
+| Speedometer 3.1<sup><b>3</b></sup> | JavaScript and DOM work: score, three runs | 25.1, 25.6, 25.9 | 31.3, 31.7, 32.1 | $\color{red}{\downarrow\ \textsf{19\\%}}$ |
 | MotionMark 1.3.1 | Graphics under load, shortened to 8 s a test: score | 1615 ± 9% | 1722 ± 12% | $\color{red}{\downarrow\ \textsf{6\\%}}$ |
 
-<sub><sup>1</sup> Chrome's power with audio was 7.5 W the day before; something else in Chrome was busy this round.</sub>
+<sub><sup><b>1</b></sup> Chrome's power with audio was 7.5 W the day before; something else in Chrome was busy this round.</sub>
 
-<sub><sup>2</sup> brwsr blocks ads on them; Chrome ran without an ad blocker. The CPU and power once loaded swing widely between rounds in every browser, and aren't listed.</sub>
+<sub><sup><b>2</b></sup> brwsr blocks ads on them; Chrome ran without an ad blocker. The CPU and power once loaded swing widely between rounds in every browser, and aren't listed.</sub>
 
-<sub><sup>3</sup> The same in brwsr 0.16.3, with the 30 fps mode, without it, and without ad blocking: 25.5 in three rounds each.</sub>
+<sub><sup><b>3</b></sup> The same in brwsr 0.16.3, with the 30 fps mode, without it, and without ad blocking: 25.5 in three rounds each.</sub>
 
 The 30 fps mode, measured with 0.16.3 that morning: MotionMark scored 423 with it and 1520 without it. It saved 2.3 W on an idle page whose only motion was a small pulsing dot (6.8 W against 9.1 W, and 6% of brwsr's CPU against 12%). Chrome has no such cap, so it was removed.
 
@@ -75,12 +75,12 @@ brwsr 0.15 has Chromium draw each page straight into the window (see [how-it-wor
 | 40 tabs: power after | Once loaded, at rest | 10.6 W | 10.9 W | 11.6 W | $\color{green}{\uparrow\ \textsf{9\\%}}$ |
 | 40 tabs: memory | Once loaded | 1068 MB | 1072 MB | 1117 MB | $\color{darkgray}{\textsf{none}}$ |
 | 40 tabs: graphics memory | Once loaded | 554 MB | 662 MB | 336 MB | $\color{red}{\downarrow\ \textsf{65\\%}}$ |
-| 20 sites: memory<sup>1</sup> | Opening 20 popular sites at once, once loaded | 2744 MB | 2923 MB | 2821 MB | $\color{darkgray}{\textsf{none}}$ |
-| 20 sites: load time<sup>2</sup> | Until all loaded | 5.3 s | 5.1 s | 6.0 s | $\color{green}{\uparrow\ \textsf{12\\%}}$ |
+| 20 sites: memory<sup><b>1</b></sup> | Opening 20 popular sites at once, once loaded | 2744 MB | 2923 MB | 2821 MB | $\color{darkgray}{\textsf{none}}$ |
+| 20 sites: load time<sup><b>2</b></sup> | Until all loaded | 5.3 s | 5.1 s | 6.0 s | $\color{green}{\uparrow\ \textsf{12\\%}}$ |
 
-<sub><sup>1</sup> brwsr blocks ads on them; Chrome ran without an ad blocker.</sub>
+<sub><sup><b>1</b></sup> brwsr blocks ads on them; Chrome ran without an ad blocker.</sub>
 
-<sub><sup>2</sup> In the round above, one site took 16 s in 0.15 (12.1 s for all 20); a second round of 0.15 against a 0.15 build drawing off screen gave 5.3 s and 5.1 s, which is in this row. Chrome's is from the round above. The CPU and power once loaded swung widely between rounds in every browser, and aren't listed.</sub>
+<sub><sup><b>2</b></sup> In the round above, one site took 16 s in 0.15 (12.1 s for all 20); a second round of 0.15 against a 0.15 build drawing off screen gave 5.3 s and 5.1 s, which is in this row. Chrome's is from the round above. The CPU and power once loaded swung widely between rounds in every browser, and aren't listed.</sub>
 
 Not measured again: the latencies from Wayland traces. Embedded, Chromium commits its own frames, as Chrome does.
 
@@ -102,10 +102,10 @@ brwsr 0.4.0 (CEF 158.0.8127.89) against Google Chrome 158.0.8127.107, the same C
 | Scroll: power | While scrolling | 28.4 W | 21.1 W | $\color{red}{\downarrow\ \textsf{35\\%}}$ |
 | Scroll: memory | While scrolling | 226 MB | 269 MB | $\color{green}{\uparrow\ \textsf{16\\%}}$ |
 | Scroll: graphics memory | While scrolling | 489 MB | 268 MB | $\color{red}{\downarrow\ \textsf{82\\%}}$ |
-| Scroll: commit to screen<sup>1</sup> | A frame's commit to the compositor showing it | 8.4 to 8.9 ms | 12.1 ms | $\color{green}{\uparrow\ \textsf{29\\%}}$ |
-| Wheel: input to screen<sup>1</sup> | A mouse wheel notch to the first frame that moved | 19 to 28 ms | 14 to 26 ms | $\color{red}{\downarrow\ \textsf{18\\%}}$ |
-| Touchpad: input to screen<sup>1</sup> | A two-finger touchpad scroll to the first frame that moved | 18 to 27 ms | 16 to 25 ms | $\color{red}{\downarrow\ \textsf{10\\%}}$ |
-| WebGL: frame rate<sup>2</sup> | A GPU-bound WebGL animation, frames per second | 165 | 83 | $\color{green}{\uparrow\ \textsf{99\\%}}$ |
+| Scroll: commit to screen<sup><b>1</b></sup> | A frame's commit to the compositor showing it | 8.4 to 8.9 ms | 12.1 ms | $\color{green}{\uparrow\ \textsf{29\\%}}$ |
+| Wheel: input to screen<sup><b>1</b></sup> | A mouse wheel notch to the first frame that moved | 19 to 28 ms | 14 to 26 ms | $\color{red}{\downarrow\ \textsf{18\\%}}$ |
+| Touchpad: input to screen<sup><b>1</b></sup> | A two-finger touchpad scroll to the first frame that moved | 18 to 27 ms | 16 to 25 ms | $\color{red}{\downarrow\ \textsf{10\\%}}$ |
+| WebGL: frame rate<sup><b>2</b></sup> | A GPU-bound WebGL animation, frames per second | 165 | 83 | $\color{green}{\uparrow\ \textsf{99\\%}}$ |
 | WebGL: CPU | While animating | 30% | 15% | $\color{red}{\downarrow\ \textsf{100\\%}}$ |
 | WebGL: GPU busy | While animating | 83% | 67% | $\color{red}{\downarrow\ \textsf{24\\%}}$ |
 | WebGL: power | While animating | 48.2 W | 23.4 W | $\color{red}{\downarrow\ \textsf{106\\%}}$ |
@@ -123,7 +123,7 @@ brwsr 0.4.0 (CEF 158.0.8127.89) against Google Chrome 158.0.8127.107, the same C
 | 40 tabs: memory | Once loaded | 1067 MB | 1159 MB | $\color{green}{\uparrow\ \textsf{8\\%}}$ |
 | 40 tabs: graphics memory | Once loaded | 592 MB | 341 MB | $\color{red}{\downarrow\ \textsf{74\\%}}$ |
 | 40 tabs: processes | Once loaded | 48 | 53 | $\color{green}{\uparrow\ \textsf{9\\%}}$ |
-| 20 sites: load time<sup>3</sup> | Opening 20 popular sites at once, until all loaded | 5.6 s | 5.4 s | $\color{darkgray}{\textsf{none}}$ |
+| 20 sites: load time<sup><b>3</b></sup> | Opening 20 popular sites at once, until all loaded | 5.6 s | 5.4 s | $\color{darkgray}{\textsf{none}}$ |
 | 20 sites: CPU to load | CPU time spent loading them | 41.2 s | 40.8 s | $\color{darkgray}{\textsf{none}}$ |
 | 20 sites: CPU after | Once loaded, the shown page at rest, the rest in the background | 49% | 31% | $\color{red}{\downarrow\ \textsf{58\\%}}$ |
 | 20 sites: compositor CPU | Hyprland, once loaded | 1.5% | 4.7% | $\color{green}{\uparrow\ \textsf{68\\%}}$ |
@@ -132,19 +132,19 @@ brwsr 0.4.0 (CEF 158.0.8127.89) against Google Chrome 158.0.8127.107, the same C
 | 20 sites: memory | Once loaded | 2571 MB | 2769 MB | $\color{green}{\uparrow\ \textsf{7\\%}}$ |
 | 20 sites: graphics memory | Once loaded | 548 MB | 206 MB | $\color{red}{\downarrow\ \textsf{166\\%}}$ |
 | 20 sites: processes | Once loaded | 34 | 43 | $\color{green}{\uparrow\ \textsf{21\\%}}$ |
-| Tab switch<sup>1</sup> | Ctrl+Tab to the next tab's page on screen | 42 to 51 ms | 49 ms | $\color{green}{\uparrow\ \textsf{5\\%}}$ |
-| New tab under load<sup>1</sup> | Longest pause in the new-tab animation while 20 sites load (median of runs) | 15 ms | 30 to 43 ms | $\color{green}{\uparrow\ \textsf{59\\%}}$ |
-| Window resize<sup>1</sup> | The window's new size to the page shown at that size | 40 to 70 ms | 21 to 38 ms | $\color{red}{\downarrow\ \textsf{86\\%}}$ |
+| Tab switch<sup><b>1</b></sup> | Ctrl+Tab to the next tab's page on screen | 42 to 51 ms | 49 ms | $\color{green}{\uparrow\ \textsf{5\\%}}$ |
+| New tab under load<sup><b>1</b></sup> | Longest pause in the new-tab animation while 20 sites load (median of runs) | 15 ms | 30 to 43 ms | $\color{green}{\uparrow\ \textsf{59\\%}}$ |
+| Window resize<sup><b>1</b></sup> | The window's new size to the page shown at that size | 40 to 70 ms | 21 to 38 ms | $\color{red}{\downarrow\ \textsf{86\\%}}$ |
 | Speedometer 3.1 | Web app responsiveness, shortened to 3 iterations: score | 23.3 +/- 6.3 | 29.9 +/- 7.6 | $\color{red}{\downarrow\ \textsf{22\\%}}$ |
-| MotionMark 1.3.1<sup>4</sup> | Graphics under load, shortened to 8 s a test: score | 295 (1260 without the 30 fps mode) | 1684 | $\color{red}{\downarrow\ \textsf{82\\%}}$ |
+| MotionMark 1.3.1<sup><b>4</b></sup> | Graphics under load, shortened to 8 s a test: score | 295 (1260 without the 30 fps mode) | 1684 | $\color{red}{\downarrow\ \textsf{82\\%}}$ |
 
-<sub><sup>1</sup> From Wayland traces of single runs (`WAYLAND_DEBUG`, commits against `wp_presentation` feedback), not the suite; ranges are over runs.</sub>
+<sub><sup><b>1</b></sup> From Wayland traces of single runs (`WAYLAND_DEBUG`, commits against `wp_presentation` feedback), not the suite; ranges are over runs.</sub>
 
-<sub><sup>2</sup> brwsr's page draws at the display's rate, but the GPU can't keep up: a quarter to half of its frames are replaced before they're shown (89 to 123 shown per second, against Chrome's 83). Hence its power.</sub>
+<sub><sup><b>2</b></sup> brwsr's page draws at the display's rate, but the GPU can't keep up: a quarter to half of its frames are replaced before they're shown (89 to 123 shown per second, against Chrome's 83). Hence its power.</sub>
 
-<sub><sup>3</sup> brwsr blocks ads on them; Chrome ran without an ad blocker.</sub>
+<sub><sup><b>3</b></sup> brwsr blocks ads on them; Chrome ran without an ad blocker.</sub>
 
-<sub><sup>4</sup> brwsr draws a page at 30 fps while its frames change 2% of it or less. MotionMark lowers its load when the frame rate drops, which shrinks the changes further, so its Multiply and Suits tests end at almost nothing. With that mode off, brwsr scores 1260. Speedometer scores the same either way.</sub>
+<sub><sup><b>4</b></sup> brwsr draws a page at 30 fps while its frames change 2% of it or less. MotionMark lowers its load when the frame rate drops, which shrinks the changes further, so its Multiply and Suits tests end at almost nothing. With that mode off, brwsr scores 1260. Speedometer scores the same either way.</sub>
 
 ## Not yet measured: FedCM off and real popups
 

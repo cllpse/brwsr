@@ -135,19 +135,19 @@ Against Google Chrome, which renders with the same Blink and V8, so the differen
 |---|---|---|---|
 | Startup: launch to window | 0.28 s | 0.36 s | $\color{green}{\uparrow\ \textsf{22\\%}}$ |
 | Memory: one page open | 182 MB | 217 MB | $\color{green}{\uparrow\ \textsf{16\\%}}$ |
-| 20 popular sites: load time<sup>1</sup> | 5.5 s | 6.8 s | $\color{green}{\uparrow\ \textsf{19\\%}}$ |
-| 20 popular sites: memory<sup>1</sup> | 2.50 GB | 2.84 GB | $\color{green}{\uparrow\ \textsf{12\\%}}$ |
+| 20 popular sites: load time<sup><b>1</b></sup> | 5.5 s | 6.8 s | $\color{green}{\uparrow\ \textsf{19\\%}}$ |
+| 20 popular sites: memory<sup><b>1</b></sup> | 2.50 GB | 2.84 GB | $\color{green}{\uparrow\ \textsf{12\\%}}$ |
 | Scrolling: frame rate, frame time (95th percentile) | 165 fps, 6.2 ms | 165 fps, 6.2 ms | $\color{darkgray}{\textsf{none}}$, $\color{darkgray}{\textsf{none}}$ |
 | Scrolling: power | 14.2 W | 14.7 W | $\color{darkgray}{\textsf{none}}$ |
 | 4K video at 60 fps: frames dropped, power | 0, 11.7 W | 0, 11.9 W | $\color{darkgray}{\textsf{none}}$, $\color{darkgray}{\textsf{none}}$ |
 | 40 tabs at rest: CPU | 3.2% | 9.2% | $\color{green}{\uparrow\ \textsf{65\\%}}$ |
 | WebGL: frame rate, power | 161 fps, 22.8 W | 160 fps, 23.2 W | $\color{darkgray}{\textsf{none}}$, $\color{darkgray}{\textsf{none}}$ |
-| Speedometer 3.1: JavaScript and DOM<sup>2</sup> | 25.6 | 31.7 | $\color{red}{\downarrow\ \textsf{19\\%}}$ |
+| Speedometer 3.1: JavaScript and DOM<sup><b>2</b></sup> | 25.6 | 31.7 | $\color{red}{\downarrow\ \textsf{19\\%}}$ |
 | MotionMark 1.3.1: graphics | 1615 | 1722 | $\color{red}{\downarrow\ \textsf{6\\%}}$ |
 
-<sub><sup>1</sup> brwsr blocks ads on them; Chrome ran without an ad blocker.</sub>
+<sub><sup><b>1</b></sup> brwsr blocks ads on them; Chrome ran without an ad blocker.</sub>
 
-<sub><sup>2</sup> The median of three runs; each run's own margin is about ±6. brwsr's ad blocking and page scripts don't affect it: it scores the same without them.</sub>
+<sub><sup><b>2</b></sup> The median of three runs; each run's own margin is about ±6. brwsr's ad blocking and page scripts don't affect it: it scores the same without them.</sub>
 
 All the measurements, these and the earlier ones, what each one means, and how to run them: [docs/benchmarks.md](docs/benchmarks.md).
 
