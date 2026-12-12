@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="#install">Install</a> — <a href="#features">Features</a> — <a href="#privacy">Privacy</a> — <a href="#settings">Settings</a> — <a href="#performance">Performance</a> — <a href="docs/how-it-works.md">How it works</a>
+  <a href="#install">Install</a>&nbsp; <a href="#features">Features</a>&nbsp; <a href="#privacy">Privacy</a>&nbsp; <a href="#settings">Settings</a>&nbsp; <a href="#performance">Performance</a>&nbsp; <a href="docs/how-it-works.md">How it works</a>
 </p>
 
 > [!IMPORTANT]
