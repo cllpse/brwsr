@@ -127,8 +127,6 @@ pub enum Toggle {
     Gpc,
     /// Ad and tracker blocking (see `adblock.rs`).
     AdBlock,
-    /// The home page is the search engine's, else a blank page.
-    HomeFollowsEngine,
     /// A search engine's keyword before a search searches it once (see
     /// `engines.rs`).
     Keywords,
@@ -155,7 +153,7 @@ pub enum Toggle {
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 23] = [
+    pub const ALL: [Toggle; 22] = [
         Toggle::OnTop,
         Toggle::Shrink,
         Toggle::ProtonPass,
@@ -169,7 +167,6 @@ impl Toggle {
         Toggle::StripAdCookies,
         Toggle::Gpc,
         Toggle::AdBlock,
-        Toggle::HomeFollowsEngine,
         Toggle::Keywords,
         Toggle::Tooltips,
         Toggle::DarkPages,
@@ -228,7 +225,6 @@ impl Toggle {
             Toggle::StripAdCookies => "strip-ad-cookies",
             Toggle::Gpc => "gpc",
             Toggle::AdBlock => "ad-block",
-            Toggle::HomeFollowsEngine => "home-follows-engine",
             Toggle::Keywords => "keywords",
             Toggle::Tooltips => "tooltips",
             Toggle::DarkPages => "dark-pages",
@@ -383,8 +379,7 @@ struct Saved {
     /// that are turned off. Unknown ones (from a later version) are kept.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     off: Vec<String>,
-    /// The search engine: `custom:<keyword>` for one added here, else
-    /// DuckDuckGo (see `engines.rs`).
+    /// The search engine: Google, `custom:<keyword>`, or DuckDuckGo by default.
     #[serde(skip_serializing_if = "String::is_empty")]
     search_engine: String,
     /// Search engines added in the settings, in the order added.
@@ -424,6 +419,7 @@ pub struct CustomEngine {
 
 /// The search engine chosen unless one added here is.
 pub const DEFAULT_ENGINE: &str = "duckduckgo";
+pub const GOOGLE_ENGINE: &str = "google";
 
 /// The prefix of an added engine's key in `Saved::search_engine`.
 const CUSTOM: &str = "custom:";
@@ -657,11 +653,6 @@ impl Settings {
         Ok(())
     }
 
-    /// The sites ad blocking leaves alone, in the order added.
-    pub fn ad_block_skipped(&self) -> &[String] {
-        &self.saved.no_ad_block
-    }
-
     /// Whether ad blocking leaves `host`'s site alone.
     pub fn skips_ad_block(&self, host: &str) -> bool {
         let site = site_of(host);
@@ -701,10 +692,13 @@ impl Settings {
         }
     }
 
-    /// The search engine's key: `DEFAULT_ENGINE`, or `custom:<keyword>`
+    /// The search engine's key: a built-in key or `custom:<keyword>`
     /// for an added one that's still there.
     pub fn search_engine(&self) -> &str {
         let chosen = &self.saved.search_engine;
+        if chosen == GOOGLE_ENGINE {
+            return GOOGLE_ENGINE;
+        }
         match chosen.strip_prefix(CUSTOM) {
             Some(keyword) if self.saved.custom_engines.iter().any(|engine| engine.keyword == keyword) => chosen,
             _ => DEFAULT_ENGINE,
@@ -714,7 +708,7 @@ impl Settings {
     /// Chooses the search engine by its key (see `search_engine`); another
     /// key is ignored.
     pub fn set_search_engine(&mut self, key: &str) {
-        let known = key == DEFAULT_ENGINE
+        let known = matches!(key, DEFAULT_ENGINE | GOOGLE_ENGINE)
             || key
                 .strip_prefix(CUSTOM)
                 .is_some_and(|keyword| self.saved.custom_engines.iter().any(|engine| engine.keyword == keyword));
@@ -984,9 +978,9 @@ mod tests {
         let mut settings = Settings::in_memory();
         settings.set_ad_block_for("news.example.co.uk", false);
         assert!(settings.skips_ad_block("www.example.co.uk") && !settings.skips_ad_block("other.co.uk"));
-        assert_eq!(settings.ad_block_skipped(), ["example.co.uk"]);
+        assert_eq!(settings.saved.no_ad_block, ["example.co.uk"]);
         settings.set_ad_block_for("example.co.uk", true);
-        assert!(settings.ad_block_skipped().is_empty());
+        assert!(settings.saved.no_ad_block.is_empty());
         assert_eq!(site_of("localhost"), "localhost");
         assert_eq!(site_of("192.168.1.2"), "192.168.1.2");
     }
@@ -1036,6 +1030,19 @@ mod tests {
         settings.remove_engine("sx");
         assert_eq!(settings.search_engine(), DEFAULT_ENGINE);
         assert!(settings.custom_engines().is_empty());
+    }
+
+    #[test]
+    fn chooses_google_without_adding_a_custom_engine() {
+        let mut settings = Settings::in_memory();
+        settings.set_search_engine(GOOGLE_ENGINE);
+        assert_eq!(settings.search_engine(), GOOGLE_ENGINE);
+        let searcher = crate::engines::Searcher::from_settings(&settings);
+        assert_eq!(searcher.engine().keyword, "g");
+        assert!(searcher.search("rust").starts_with("https://www.google.com/search?q=rust"));
+        assert_eq!(searcher.keyword("g rust"), Some((searcher.engine(), "rust")));
+        settings.set_search_engine(DEFAULT_ENGINE);
+        assert_eq!(settings.search_engine(), DEFAULT_ENGINE);
     }
 
     #[test]

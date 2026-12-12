@@ -28,7 +28,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/tab_widths.rs`, `src/motion.rs`, `src/fades.rs` | Tab widths and their animation, Hyprland's animation timings, hover fades. |
 | `src/toolbar.rs`, `src/theme.rs`, `src/menu.rs` | Toolbar pieces and icons (`assets/icons`), colors and font from the Omarchy theme, the context menu. |
 | `src/suggest.rs` | Smart Search suggestions and inline completion. |
-| `src/engines.rs` | Search engines: the field's own (DuckDuckGo or one added in Settings), the built-in ones keywords reach, and which result pages count as searches. |
+| `src/engines.rs` | Search engines: the field's own (DuckDuckGo, Google, or one added in Settings), the built-in ones keywords reach, and which result pages count as searches. |
 | `src/privacy.rs` | What's held back from Google and trackers: Chromium switches for its own calls to Google, no cookies on third-party ad requests, Global Privacy Control, and clean addresses (`clean_url`). |
 | `src/dark.rs` | Dark pages: the setting with the theme, and the button and key that turn them on or off by hand. |
 | `src/keys.rs` | The keyboard shortcuts: their defaults, the keys the settings give them, and how a change is bound at once. |
@@ -36,7 +36,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/session.rs` | The tabs open, saved as they change, for Ctrl+Shift+T after a start and Continue where you left off. |
 | `src/library.rs` | History and bookmarks; reading and saving the profile's JSON files. |
 | `src/favicons.rs` | Sites' favicons by host, kept in the profile for suggestions, while history or bookmarks have the host. |
-| `src/settings.rs` | Settings: the toolbar's position, whether it's displayed on top of the page and how it shows there, which of its buttons show, whether it turns small instead of rising, pages' zoom, whether Proton Pass is installed, the search engines, privacy, tooltips, sleeping tabs, the new tab page, dark pages, the sites without ad blocking, and the keys. `settings::live` and `settings::ad_block_skips` read without the lock, for CEF's IO thread. |
+| `src/settings.rs` | Settings: the toolbar's position, whether it's displayed on top of the page and how it shows there, which of its buttons show, whether it turns small instead of rising, pages' zoom, whether Proton Pass is installed, the search engines, privacy, tooltips, sleeping tabs, the new tab page, dark pages, and the keys. `settings::live` and `settings::ad_block_skips` read without the lock, for CEF's IO thread. |
 | `src/floating.rs` | The toolbar displayed on top of the page: the script that finds what it rises above at the bottom, hiding while reading, small until used, and its moves. |
 | `src/top.rs` | The toolbar on top of the page at the top: the script that makes room for it at the top of pages. |
 | `src/downloads.rs` | Downloads: the download folder, file names, the list, cancelling, opening files. |
@@ -104,7 +104,7 @@ This happens on its own. Every night, brwsr-cef's *Watch CEF for brwsr* workflow
 - Nothing held back for privacy may take anything away from a site. Blocking all third-party cookies, hiding cookie banners and blocking "Sign in with Google" were left out for that; cookies are stripped only from third-party ad and analytics requests (`privacy::strips_cookies`). Chromium's component updater, Safe Browsing and spell-check stay: the updater brings Widevine.
 - HTTPS-First's balanced mode is off (`cef_app.rs`): it needs a warning page CEF doesn't have, and without one Chromium blocked the fallback to `http://`, so sites only on `http://` didn't open. Chromium features that show a Chrome interstitial or dialog need checking in brwsr.
 - Settings that are Chromium switches take effect when brwsr starts again: Chromium's preferences can't be set from CEF here, and CEF reads no policies.
-- DuckDuckGo is the only built-in engine that can be the field's own; the others are reached by keyword, and engines added in Settings can be chosen too.
+- DuckDuckGo is the default engine. Google and engines added in Settings can be chosen too. Other built-in engines are reached by keyword.
 
 ## Conventions
 

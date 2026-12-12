@@ -1010,7 +1010,7 @@ impl Browser {
         };
         // Opened when the browser starts without a URL.
         if start.is_empty() && !restored {
-            start.push(Searcher::current().home());
+            start.push(new_tab_page().unwrap_or_else(|| "about:blank".into()));
         }
         let first = browser.tabs.len();
         for url in &start {

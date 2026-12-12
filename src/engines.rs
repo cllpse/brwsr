@@ -1,5 +1,5 @@
 //! Search engines: the one the smart search field searches (DuckDuckGo,
-//! or one added in the settings), and the others a keyword before a search
+//! Google, or one added in Settings), and the others a keyword before a search
 //! reaches once: "w Copenhagen" or "!w Copenhagen" searches Wikipedia, as
 //! DuckDuckGo's bangs do, and "Copenhagen !w" too.
 //!
@@ -22,8 +22,7 @@ pub struct Engine {
 }
 
 /// The engines brwsr knows: (name, keyword, address, searches the web).
-/// The first is `settings::DEFAULT_ENGINE`, the only one that can be the
-/// field's own (the others are reached by their keyword).
+/// The first is `settings::DEFAULT_ENGINE`.
 const BUILT_IN: &[(&str, &str, &str, bool)] = &[
     ("DuckDuckGo", "ddg", "https://duckduckgo.com/?q=%s", true),
     ("Google", "g", "https://www.google.com/search?q=%s", true),
@@ -152,11 +151,14 @@ impl Searcher {
             .chain(settings.custom_engines().iter().map(Engine::custom))
             .collect();
         let chosen = settings.search_engine();
-        let default = chosen
-            .strip_prefix("custom:")
-            .and_then(|keyword| settings.custom_engines().iter().find(|engine| engine.keyword == keyword))
-            .map(Engine::custom)
-            .unwrap_or_else(|| engines[0].clone());
+        let keyword = match chosen {
+            settings::GOOGLE_ENGINE => Some("g"),
+            _ => chosen.strip_prefix("custom:"),
+        };
+        let default = keyword
+            .and_then(|keyword| engines.iter().find(|engine| engine.keyword == keyword))
+            .unwrap_or(&engines[0])
+            .clone();
         Self {
             default,
             engines,
@@ -212,15 +214,6 @@ impl Searcher {
             .find_map(|engine| engine.terms(&url))
     }
 
-    /// Where the browser starts: the field's engine's front page, or a blank
-    /// page if the settings say so.
-    pub fn home(&self) -> String {
-        if settings::lock().is_on(Toggle::HomeFollowsEngine) {
-            self.default.home()
-        } else {
-            "about:blank".into()
-        }
-    }
 }
 
 #[cfg(test)]

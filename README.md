@@ -21,7 +21,7 @@
 
 - **Chrome's engine.** Pages render in Chromium 158 through [CEF](https://github.com/chromiumembedded/cef), with the same Blink and V8 as Chrome 158, so sites work as they do there. The window and toolbar are Rust (GPUI), and Chromium's frames go to the compositor without a copy, at 165 fps on a 4K display.
 - **One row.** The tabs share a row with the buttons, and the tab in front is the address field, as in Safari's Compact tab layout.
-- **Smart Search.** Click the tab in front to type: it completes sites you visit often, suggests pages and past searches from your history, and searches DuckDuckGo, or an engine you add. A keyword searches another engine once: `w Copenhagen` or `Copenhagen !w` searches Wikipedia, `g` Google, `gh` GitHub, `aw` the Arch Wiki; Settings lists them all.
+- **Smart Search.** Click the tab in front to type: it completes sites you visit often, suggests pages and past searches from your history, and searches DuckDuckGo, Google, or an engine you add. A keyword searches another engine once: `w Copenhagen` or `Copenhagen !w` searches Wikipedia, `g` Google, `gh` GitHub, `aw` the Arch Wiki; Settings lists them all.
 - **Your desktop's look.** Colors and font come from the Omarchy theme, animations take Hyprland's timings, and pages that have a dark look use it under a dark theme. All three follow a theme change at once.
 - **Ad and tracker blocking**, built in: uBlock Origin's default lists, through Brave's adblock-rust. Ads on other sites get no cookies, so they can't follow you from site to site, and every site is told you don't want your data sold or shared (Global Privacy Control).
 - **Tooltips**: a page's tooltip shows by the pointer, as a link or button describes itself on hover.
@@ -86,9 +86,9 @@ Besides the pages you open, brwsr connects to:
   - **Small until used**: just the site's name, until you point at it or press Ctrl+L.
 - **Small instead of rising**: at the bottom, the toolbar turns small, as small until used, where the page keeps something under it, instead of rising above it.
 - **Buttons**: hide any of back, forward, reload, new tab, downloads, bookmarks and history, and the tabs' close and bookmark buttons. The settings button always shows.
-- **Search engine**: DuckDuckGo, or one you add with a name, a keyword and its address with `%s` for the search (a SearXNG instance, say). Whether a new window starts at its front page or a blank page, and whether keywords work.
+- **Search engine**: DuckDuckGo, Google, or one you add with a name, a keyword and its address with `%s` for the search (a SearXNG instance, say). Keywords can be turned off.
 - **Privacy**: ad and tracker blocking, no cookies for ads on other sites, and Global Privacy Control, which change at once; and Chromium's calls to Google, which change when brwsr starts again. All on by default.
-- **Ad blocking off for a site**, from the toolbar's shield button, and the list of those sites, to block on them again.
+- **Ad blocking off for a site**, from the toolbar's shield button.
 - **Secure connections first** (on by default): an `http://` address tries `https://` first, and falls back where the site has none. On restart.
 - **Clean addresses** (on by default).
 - **New tab**: nothing (the field, to type in), the search engine, the sites you visit most, or an address.

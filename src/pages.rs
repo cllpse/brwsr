@@ -243,13 +243,6 @@ wrap_scheme_handler_factory! {
                     let set = settings::lock().set_new_tab(&value("page"), &url, str::to_string);
                     ("text/plain", set.map_or_else(str::to_string, |()| "ok".into()))
                 }
-                ("settings", "/ad-block") if post => {
-                    let mut settings = settings::lock();
-                    for site in values("site") {
-                        settings.set_ad_block_for(&site, value("on") == "1");
-                    }
-                    ("text/plain", "ok".into())
-                }
                 ("settings", "/keys") if post => {
                     match value("do").as_str() {
                         "set" => crate::keys::assign(&mut settings::lock(), &value("name"), &value("key")),
@@ -523,7 +516,7 @@ fn settings_page(settings: &Settings) -> String {
             "Search",
             [
                 engine_choices(settings),
-                toggles(settings, &[Toggle::HomeFollowsEngine, Toggle::Keywords]),
+                toggles(settings, &[Toggle::Keywords]),
                 part("Your search engines", "", custom_engines(settings)),
                 part("Keywords", "Type one before a search, or after it with a !, to search that engine once.", keywords(settings)),
             ]
@@ -536,7 +529,6 @@ fn settings_page(settings: &Settings) -> String {
                     settings,
                     &[Toggle::AdBlock, Toggle::StripAdCookies, Toggle::Gpc, Toggle::CleanLinks, Toggle::HttpsUpgrade],
                 ),
-                part("Sites without ad blocking", "", ad_block_sites(settings)),
                 part(
                     "Chromium's calls to Google",
                     "What Chromium sends Google on its own, apart from the sites you visit.",
@@ -600,10 +592,6 @@ fn toggles(settings: &Settings, list: &[Toggle]) -> String {
             Toggle::RestoreTabs => (
                 "Continue where you left off",
                 "Opens the tabs that were open when brwsr last closed as it starts. Off, Ctrl+Shift+T opens them, once the tabs closed since it started are reopened.",
-            ),
-            Toggle::HomeFollowsEngine => (
-                "Start at the search engine",
-                "A new window opens the search engine's front page. Off, it opens a blank page.",
             ),
             Toggle::Keywords => (
                 "Keywords",
@@ -766,19 +754,20 @@ fn show_choices(settings: &Settings) -> String {
     choices("show", "show", !settings.is_on(Toggle::OnTop), &rows)
 }
 
-/// The search engine: DuckDuckGo, or one added below.
+/// The search engine: DuckDuckGo, Google, or one added below.
 fn engine_choices(settings: &Settings) -> String {
     let chosen = settings.search_engine();
-    let keys: Vec<String> = std::iter::once(settings::DEFAULT_ENGINE.to_string())
-        .chain(settings.custom_engines().iter().map(|engine| format!("custom:{}", engine.keyword)))
+    let keys: Vec<String> = settings.custom_engines().iter()
+        .map(|engine| format!("custom:{}", engine.keyword))
         .collect();
-    let mut rows = vec![(
-        keys[0].as_str(),
-        "DuckDuckGo",
-        "Bing's index with DuckDuckGo's ranking. It keeps no search history and no profile of you.",
-        chosen == keys[0],
-    )];
-    for (engine, key) in settings.custom_engines().iter().zip(&keys[1..]) {
+    let mut rows = vec![
+        (settings::DEFAULT_ENGINE, "DuckDuckGo",
+            "Bing's index with DuckDuckGo's ranking. It keeps no search history and no profile of you.",
+            chosen == settings::DEFAULT_ENGINE),
+        (settings::GOOGLE_ENGINE, "Google", "https://www.google.com/search?q=%s",
+            chosen == settings::GOOGLE_ENGINE),
+    ];
+    for (engine, key) in settings.custom_engines().iter().zip(&keys) {
         rows.push((key.as_str(), engine.name.as_str(), engine.url.as_str(), chosen == key));
     }
     choices("engine", "engine", false, &rows)
@@ -802,25 +791,6 @@ fn custom_engines(settings: &Settings) -> String {
     html.push_str(
         r#"<tr class="plain add"><td><input id="engine-name" placeholder="SearXNG" aria-label="Name"></td><td><input id="engine-keyword" placeholder="sx" size="6" aria-label="Keyword"></td><td><input id="engine-url" placeholder="https://searx.example/search?q=%s" aria-label="Address"></td><td class="end"><button class="primary" id="add-engine">Add</button></td></tr></tbody></table><p class="note" id="engine-error"></p>"#,
     );
-    html
-}
-
-/// The sites ad blocking leaves alone, each with a button to block there
-/// again. Rows are classed `plain`, apart from the buttons' selection.
-fn ad_block_sites(settings: &Settings) -> String {
-    let sites = settings.ad_block_skipped();
-    if sites.is_empty() {
-        return r#"<p class="empty">None. The ad blocking button in the toolbar turns blocking off for the site in front.</p>"#.into();
-    }
-    let mut html = String::from(r#"<table><thead><tr><th class="name">Site</th><th class="end"></th></tr></thead><tbody>"#);
-    for site in sites {
-        let _ = write!(
-            html,
-            r#"<tr class="plain" data-site="{site}"><td>{site}</td><td class="end"><button class="block-site">Block again</button></td></tr>"#,
-            site = escape(site),
-        );
-    }
-    html.push_str("</tbody></table>");
     html
 }
 
@@ -945,7 +915,7 @@ fn describe_button(button: Button) -> (&'static str, &'static str, &'static str)
         Button::BookmarkTab => ("Bookmark", "Active tab", "Bookmarks the page. Shows on the active tab under the pointer."),
         Button::NewTab => ("New tab", "Right", "Opens a new tab."),
         Button::DarkPages => ("Dark pages", "Right", "Darkens pages that have no dark look of their own, or stops. Its shortcut does the same."),
-        Button::AdBlockSite => ("Ad blocking for the site", "Right", "Turns blocking ads and trackers off for the site in front, or on again, and reloads it. The sites it's off for are listed under Privacy."),
+        Button::AdBlockSite => ("Ad blocking for the site", "Right", "Turns blocking ads and trackers off for the site in front, or on again, and reloads it."),
         Button::Downloads => ("Downloads", "Right", "Opens Downloads. Shows while the list has downloads in it."),
         Button::Bookmarks => ("Bookmarks", "Right", "Opens Bookmarks."),
         Button::History => ("History", "Right", "Opens History."),
@@ -1333,13 +1303,6 @@ field('new-tab-address').addEventListener('change', () => {
   document.querySelector('#new-tab tr[data-key="address"] input').checked = true;
   newTab('address');
 });
-for (const button of document.querySelectorAll('button.block-site')) {
-  button.addEventListener('click', async () => {
-    const site = button.closest('tr').dataset.site;
-    await fetch('ad-block?' + new URLSearchParams([['site', site], ['on', '1']]), { method: 'POST' });
-    location.reload();
-  });
-}
 // A shortcut's new keys: brwsr leaves them to this page while it takes
 // them (keys=record), in GPUI's notation (ctrl-shift-t).
 const keysPost = pairs => fetch('keys?' + new URLSearchParams(pairs), { method: 'POST' });
