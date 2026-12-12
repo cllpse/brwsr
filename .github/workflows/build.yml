@@ -1,0 +1,79 @@
+name: Build
+
+# On every push: a release build, the tests and clippy, as AGENTS.md has them
+# kept clean. A newer push cancels the builds still running for the same
+# branch, so only the latest is built to the end.
+#
+# Arch Linux, as brwsr's users run it on, as in the CEF update workflow.
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Release build, tests and clippy
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Install what brwsr builds with, and CEF's runtime needs
+        run: |
+          pacman -Syu --noconfirm --needed git jq rustup cmake ninja clang python zstd \
+            fontconfig freetype2 wayland libxkbcommon \
+            alsa-lib at-spi2-core cairo dbus expat glib2 libcups libx11 libxcb libxcomposite \
+            libxdamage libxext libxfixes libxrandr mesa nspr nss pango systemd-libs vulkan-swrast xdg-utils
+          rustup default stable
+          rustup component add clippy
+
+      - uses: actions/checkout@v7
+
+      # CEF's runtime (cef.sh downloads it into .cef, about 570 MB unpacked),
+      # kept for as long as cef.sh names the same release.
+      - uses: actions/cache@v6
+        with:
+          path: .cef
+          key: cef-${{ hashFiles('cef.sh') }}
+
+      # The crates and the build, from the last build of the same lock file
+      # (or else the newest), so a push rebuilds what changed.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-${{ hashFiles('Cargo.lock') }}-
+            cargo-
+
+      - name: Build
+        run: |
+          ./cef.sh
+          cargo build --release --locked
+
+      # The bundle the tests find libcef.so in, as run.sh leaves it.
+      - name: Test
+        run: |
+          cef_dir=$(dirname "$(find -L .cef -name libcef.so | head -1)")
+          mkdir -p target/bundle-release
+          for f in "$cef_dir"/*; do
+            case "$(basename "$f")" in include | cmake | libcef_dll | tests | CMakeLists.txt | *.txt | *.md | *.html | archive.json) continue ;; esac
+            ln -sfn "$(realpath "$f")" "target/bundle-release/$(basename "$f")"
+          done
+          cp target/release/brwsr target/bundle-release/brwsr
+          LD_LIBRARY_PATH=target/bundle-release cargo test --release --locked
+
+      - name: Clippy
+        run: cargo clippy --release --all-targets --locked -- -D warnings
