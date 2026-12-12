@@ -1,0 +1,87 @@
+name: CEF update
+
+# Every six hours, looks for a newer CEF than cef.sh's among cllpse/brwsr-cef's
+# releases (its Watch CEF for brwsr workflow builds every new stable CEF, of
+# any major version, every night there is one), and when there is one, and
+# the cef crate for it, moves brwsr to it and makes a draft release: see
+# packaging/cef-update.sh. A run that fails, as when a new major version's API
+# breaks the build, makes GitHub tell whoever last changed the schedule below.
+#
+# Arch Linux, as brwsr's users run it on, rather than Ubuntu: its packages are
+# the ones the release links against and the AUR recipe depends on.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build, test and package, but commit, push and release nothing
+        type: boolean
+        default: true
+      force:
+        description: In a dry run, go on even when there's no newer CEF, to try the build
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # the commits on main, and the draft release
+
+concurrency:
+  group: cef-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Move to a newer CEF
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CARGO_TERM_COLOR: never
+      DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '1' || '' }}
+      FORCE: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run && inputs.force) && '1' || '' }}
+    steps:
+      - name: Install what brwsr builds with, and CEF's runtime needs
+        run: |
+          pacman -Syu --noconfirm --needed git github-cli jq rustup cmake ninja clang python zstd \
+            fontconfig freetype2 wayland libxkbcommon \
+            alsa-lib at-spi2-core cairo dbus expat glib2 libcups libx11 libxcb libxcomposite \
+            libxdamage libxext libxfixes libxrandr mesa nspr nss pango systemd-libs vulkan-swrast xdg-utils
+          rustup default stable
+          rustup component add clippy
+
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Look for a newer CEF
+        id: check
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          CHECK_ONLY=1 packaging/cef-update.sh
+
+      - name: Move to it, and release
+        if: steps.check.outputs.new == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          packaging/cef-update.sh
+
+      # A draft release tells no one, so an issue does.
+      - name: Say a release waits
+        if: steps.check.outputs.new == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          gh issue create --title "brwsr $version is ready to publish" --assignee "$GITHUB_REPOSITORY_OWNER" --body \
+            "The CEF update workflow moved brwsr to $(sed -n 's/^version=//p' cef.sh) and made a draft release of $version: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases. Check it (install it from the draft's archive), then publish it, and close this issue."
+
+      # A dry run's package, to look at.
+      - uses: actions/upload-artifact@v7
+        if: steps.check.outputs.new == 'true' && always()
+        with:
+          name: brwsr-package
+          path: dist/*.tar.zst*
+          if-no-files-found: ignore
+          retention-days: 7
