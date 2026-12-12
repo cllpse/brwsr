@@ -48,7 +48,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `cef.sh` | CEF with the proprietary codecs and the Wayland embedding, from cllpse/brwsr-cef's releases, into `.cef/`. |
 | `packaging/`, `package.sh` | The release: `.desktop` entry, `install.sh`, license notices. `packaging/aur` is the pacman package `brwsr-bin`, made from the release archive. |
 | `bench/` | The benchmarks (see below). |
-| `src/old.*.rs`, `src/OLD.md`, `docs/old.how-it-works.md`, `bench/old.*.py` | The off-screen path, removed in 0.15, kept for reference and not built: `src/OLD.md` says what each file was. |
+| `src/old.*.rs`, `src/OLD.md`, `docs/old.how-it-works.md`, `bench/old.*.py` | The off-screen path pages were once drawn through, kept for reference and not built: `src/OLD.md` says what each file was. |
 
 ## Threads
 
@@ -74,8 +74,8 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 - Run `bench/media.sh` once first, for the test videos and audio. `--warmup` fills the browsers' profiles (caches, ad block lists).
 - `bench/probe.py` runs one browser on a page that idles, scrolls and idles again, and splits CPU, GPU time and memory by process.
 - The suite runs each browser alone on Hyprland workspace 7 and switches the screen there. Power and GPU figures are the whole machine's, so close anything busy (a playing video skews them). Don't close browsers you didn't start.
-- `BRWSR_PERF_LOG=1` logs everyday browsing: a sample a second while anything happens (every 10 s while idle), with frames drawn, input, GPUI's thread by part, each kind of process's CPU, GPU engines and memory, Hyprland's, and the machine's GPU busy share and power; and events for page loads, stalls of GPUI's thread (50 ms or more) and the first window drawn. It names sites by host only. Logging takes about 1 ms of CPU a second, on its own thread. `bench/perf.py [log...]` summarizes the newest log, or the ones named, by state (scrolling, other input, loading, playing sound, animating, idle), by the toolbar's place (`--toolbar` keeps one) and by site; its docstring defines each field. A hidden window's pages draw no frames, so frame figures need the window on screen. Chromium commits its frames itself, so when they reach the screen isn't logged: use `WAYLAND_DEBUG=1` (below). Logs from before 0.15 have frame timing and latencies, which `bench/old.perf.py` reads.
-- Frame timing: with `WAYLAND_DEBUG=1`, a browser logs each surface commit and each `wp_presentation_feedback` event with timestamps, which gives commit-to-screen and input-to-screen times for both brwsr and Chrome. `BRWSR_PROFILE` (`src/profile.rs`: where GPUI's thread spends its time), removed for the 0.4.0 release, is in commit `b94f8ce`, to bring back for such work.
+- `BRWSR_PERF_LOG=1` logs everyday browsing: a sample a second while anything happens (every 10 s while idle), with frames drawn, input, GPUI's thread by part, each kind of process's CPU, GPU engines and memory, Hyprland's, and the machine's GPU busy share and power; and events for page loads, stalls of GPUI's thread (50 ms or more) and the first window drawn. It names sites by host only. Logging takes about 1 ms of CPU a second, on its own thread. `bench/perf.py [log...]` summarizes the newest log, or the ones named, by state (scrolling, other input, loading, playing sound, animating, idle), by the toolbar's place (`--toolbar` keeps one) and by site; its docstring defines each field. A hidden window's pages draw no frames, so frame figures need the window on screen. Chromium commits its frames itself, so when they reach the screen isn't logged: use `WAYLAND_DEBUG=1` (below). `bench/old.perf.py` reads the off-screen path's logs, which had frame timing and latencies.
+- Frame timing: with `WAYLAND_DEBUG=1`, a browser logs each surface commit and each `wp_presentation_feedback` event with timestamps, which gives commit-to-screen and input-to-screen times for both brwsr and Chrome. `BRWSR_PROFILE` (`src/profile.rs`: where GPUI's thread spends its time) is in commit `b94f8ce`, to bring back for such work.
 
 ## Releasing
 
@@ -95,7 +95,7 @@ This happens on its own. Every night, brwsr-cef's *Watch CEF for brwsr* workflow
 
 ## Decisions
 
-- Pages draw at the display's rate, as in Chrome: brwsr caps no frame rate that Chrome doesn't. A 30 fps mode for pages whose frames changed little (until 0.16.3) held MotionMark at 423 against 1520 without it (Chrome: 1684), to save 2.3 W on an idle page with a small animation.
+- Pages draw at the display's rate, as in Chrome: brwsr caps no frame rate that Chrome doesn't. A 30 fps mode for pages whose frames changed little held MotionMark at 423 against 1520 without it (Chrome: 1684), to save 2.3 W on an idle page with a small animation.
 - Downloads save without a dialog, and a page may download several files without input between (Chromium would ask; the permission handler in `client.rs` allows it). brwsr has no prompts to ask with.
 - The settings button can't be hidden: it's the way back to the settings.
 
