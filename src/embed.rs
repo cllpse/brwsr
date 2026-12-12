@@ -27,15 +27,15 @@
 //!   none to CEF. GPUI still gets the pointer's input over the page, as
 //!   events of its own (`forward_pointer`), for what the window does with
 //!   it: the floating toolbar's hiding while reading, focus, closing a
-//!   menu, the frame rate.
+//!   menu.
 //! - What GPUI draws over the page (the floating toolbar, the context menu,
 //!   suggestions) is shown above it in subsurfaces of brwsr's own
 //!   (`subsurface::Overlay`). Chromium puts
 //!   its subsurfaces under them. They take the pointer's input there, which
 //!   goes to GPUI the same way.
-//! - Pages whose frames change little are drawn at 30 fps (`frame_rate.rs`,
-//!   `Pacing`): Chromium reports the share of the page
-//!   each frame changed, and `SetWindowlessFrameRate` throttles it.
+//! - Pages are drawn at the display's rate, as in Chrome. Chromium reports
+//!   the share of the page each frame changed (`frame_share`), which the
+//!   performance log counts.
 //!
 //! Not handled: the page's corners under Hyprland's rounding, which off
 //! screen brwsr drew itself (`old.corners.rs`), and when frames reach the
@@ -50,7 +50,6 @@
 //! have `set_ax_viewport_collapse`: the process declares version "next"
 //! (`api_version`), and calls it through that slot.
 
-use crate::frame_rate::Pacer;
 use gpui_kit::AppContext as _;
 use cef::{rc::ConvertParam as _, rc::ConvertReturnValue as _, rc::Rc as _, *};
 use futures::{StreamExt as _, channel::mpsc};
@@ -244,78 +243,7 @@ pub fn placed() -> Option<Placed> {
     PLACED.lock().ok().and_then(|placed| *placed)
 }
 
-// --- The frame rate ---
-
-/// The frame rate of a page (see `frame_rate.rs`):
-/// the display's, or `LOW_RATE` while its frames change little. Chromium
-/// reports each frame's change on CEF's UI thread, where it's weighed at
-/// once (`frame`), so GPUI's thread doesn't wake for frames; input and sound
-/// come from GPUI's thread (`input`, `set_audible`).
-#[derive(Default)]
-pub struct Pacing {
-    pacer: Pacer,
-    audible: bool,
-    /// The rate CEF was given: 0 for the display's.
-    set: i32,
-}
-
-impl Pacing {
-    /// Gives CEF the rate the page should have now, if it changed. CEF's
-    /// patch throttles an embedded browser at a rate above 0, and lets it
-    /// draw with the display at 0.
-    fn apply(&mut self, host: &BrowserHost, now: Instant) {
-        let rate = self.pacer.rate(self.audible, now);
-        let set = if rate >= self.pacer.full_rate() { 0 } else { rate };
-        if set != self.set {
-            self.set = set;
-            host.set_windowless_frame_rate(set);
-        }
-    }
-}
-
-/// The rate the page is drawn at now, for the performance log.
-pub fn rate(pacing: &Mutex<Pacing>) -> i32 {
-    pacing
-        .lock()
-        .map(|pacing| if pacing.set > 0 { pacing.set } else { pacing.pacer.full_rate() })
-        .unwrap_or(0)
-}
-
-/// The display's rate, `rate` frames a second.
-pub fn set_full_rate(pacing: &Mutex<Pacing>, rate: i32) {
-    if let Ok(mut pacing) = pacing.lock() {
-        pacing.pacer = Pacer::new(rate, Instant::now());
-    }
-}
-
-/// Chromium committed a frame that changed `share` of the page. On CEF's UI
-/// thread.
-pub fn frame(pacing: &Mutex<Pacing>, host: &BrowserHost, share: f64) {
-    let now = Instant::now();
-    if let Ok(mut pacing) = pacing.lock() {
-        pacing.pacer.frame(share, now);
-        pacing.apply(host, now);
-    }
-}
-
-/// The page got input: the display's rate at once.
-pub fn input(pacing: &Mutex<Pacing>, host: &BrowserHost) {
-    let now = Instant::now();
-    if let Ok(mut pacing) = pacing.lock() {
-        pacing.pacer.input(now);
-        pacing.apply(host, now);
-    }
-}
-
-/// Whether the page plays sound, which keeps the display's rate.
-pub fn set_audible(pacing: &Mutex<Pacing>, host: &BrowserHost, audible: bool) {
-    if let Ok(mut pacing) = pacing.lock()
-        && pacing.audible != audible
-    {
-        pacing.audible = audible;
-        pacing.apply(host, Instant::now());
-    }
-}
+// --- Frames ---
 
 /// The share of the page a frame changed, from the process message CEF's
 /// patch sends for each frame of an embedded browser.

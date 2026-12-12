@@ -223,13 +223,13 @@ impl WebView {
         cx: &mut Context<Self>,
     ) -> Self {
         state.borrow_mut().view_size = page_size(window.viewport_size());
-        // Match the display, so Chromium doesn't draw frames nobody sees.
+        // The display's, which Chromium draws at; for the performance log.
         let frame_rate = window
             .refresh_interval(cx)
             .map(|interval| (1. / interval.as_secs_f64()).round() as i32)
             .unwrap_or(60)
             .clamp(30, 240);
-        crate::embed::set_full_rate(&state.borrow().shared.pacing, frame_rate);
+        state.borrow_mut().display_rate = frame_rate;
         let browser = url.and_then(|url| client::create_browser(&state.borrow(), url));
 
         // The page has focus while the view has it and the window is the
@@ -400,7 +400,7 @@ impl WebView {
             background: self.hidden,
             window_hidden: self.window_hidden,
             host: state.page_host.clone(),
-            rate: crate::embed::rate(&state.shared.pacing),
+            rate: state.display_rate,
             loading: state.loading,
             audible: state.audible.any(),
         };
@@ -466,26 +466,9 @@ impl WebView {
         }
     }
 
-    /// Keeps the page at the display's rate while it plays sound: otherwise
-    /// it's paced as Chromium's frames come (see `embed::Pacing`).
-    fn pace(&mut self) {
-        let (shared, audible) = {
-            let state = self.state.borrow();
-            (state.shared.clone(), state.audible.any())
-        };
-        if let Some(host) = self.host() {
-            crate::embed::set_audible(&shared.pacing, &host, audible);
-        }
-    }
-
-    /// The page got input: drawn at the display's rate again before
-    /// Chromium handles it.
+    /// The page got input, for the performance log.
     fn input(&mut self, kind: crate::perf::Input) {
         crate::perf::input(kind);
-        let shared = self.state.borrow().shared.clone();
-        if let Some(host) = self.host() {
-            crate::embed::input(&shared.pacing, &host);
-        }
     }
 
     /// Picks up what CEF's handlers changed since the last batch.
@@ -508,7 +491,6 @@ impl WebView {
             self.state.borrow_mut().closing = true;
             cx.emit(WebViewEvent::Close);
         }
-        self.pace();
         let fullscreen = self.state.borrow_mut().fullscreen_request.take();
         if let Some(fullscreen) = fullscreen
             && fullscreen != self.fullscreen

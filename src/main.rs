@@ -23,7 +23,6 @@ mod extensions;
 mod fades;
 mod favicons;
 mod floating;
-mod frame_rate;
 mod library;
 mod menu;
 mod motion;

@@ -283,7 +283,7 @@ pub struct TabState {
     pub window_hidden: bool,
     /// The host of the page shown, if any.
     pub host: Option<String>,
-    /// The frame rate Chromium was last given (see `frame_rate.rs`).
+    /// The display's frame rate, which Chromium draws the page at.
     pub rate: i32,
     pub loading: bool,
     pub audible: bool,

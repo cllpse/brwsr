@@ -205,15 +205,11 @@ fn send(id: usize, change: impl FnOnce(&mut State) + Send + 'static) {
 }
 
 /// What CEF's thread and GPUI's share directly: whether the page may have
-/// focus, and its frame rate. Also, for CEF's handlers alone, whether a page
-/// has loaded.
+/// focus. Also, for CEF's handlers alone, whether a page has loaded.
 #[derive(Default)]
 pub struct Shared {
     /// The view has GPUI's focus in the active window (see `FocusHandlerImpl`).
     pub focused: AtomicBool,
-    /// The page's frame rate (see embed.rs), paced on CEF's UI thread as its
-    /// frames come.
-    pub pacing: Mutex<crate::embed::Pacing>,
     /// A page has started loading in the main frame (`on_load_start`), so
     /// the tab isn't one opened just for a download. CEF's own
     /// `has_document` won't do: it turns false at every navigation the main
@@ -306,6 +302,9 @@ pub struct State {
     pub focus_request: bool,
     /// Where the embedded browser was placed, in DIPs (see embed.rs).
     pub embed_bounds: (i32, i32, i32, i32),
+    /// The display's frame rate, which Chromium draws the page at, for the
+    /// performance log.
+    pub display_rate: i32,
     /// The tab was opened for what turned out to be a download, and shows
     /// nothing: it closes, as in Chrome.
     pub close_request: bool,
@@ -981,24 +980,21 @@ mod client_impl {
             }
 
             // CEF's patch reports each frame of an embedded page this way
-            // (see embed.rs).
+            // (see embed.rs), for the performance log.
             fn on_process_message_received(
                 &self,
-                browser: Option<&mut Browser>,
+                _browser: Option<&mut Browser>,
                 _frame: Option<&mut Frame>,
                 source_process: ProcessId,
                 message: Option<&mut ProcessMessage>,
             ) -> ::std::os::raw::c_int {
-                let (Some(browser), Some(message)) = (browser, message) else {
+                let Some(message) = message else {
                     return 0;
                 };
                 let Some(share) = crate::embed::frame_share(source_process, message) else {
                     return 0;
                 };
                 crate::perf::painted(self.handlers.id, share);
-                if let Some(host) = browser.host() {
-                    crate::embed::frame(&self.handlers.shared.pacing, &host, share);
-                }
                 1
             }
         }

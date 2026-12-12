@@ -21,11 +21,10 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/cef_app.rs` | CEF settings and Chromium switches (ANGLE on EGL, overlay scrollbars, ...), CEF's own UI thread, `on_ui_thread` / `post_to_ui_thread`, shutdown. |
 | `src/client.rs` | One browser's CEF handlers (file dialogs among them), the `State` GPUI keeps from what they report, the inbox (`start_inbox`), `create_browser`, the pages' light or dark preference (`set_color_scheme`). |
 | `src/webview.rs` | A browser as a GPUI view: where its page is placed, focus, hidden tabs, frame rate, page fullscreen, and the pointer's input over the page that the window acts on. |
-| `src/embed.rs` | Pages drawn by Chromium into subsurfaces of the window: CEF's Wayland embedding, bounds, frame rate (`Pacing`), popups, and the pointer's input over pages forwarded to GPUI (`forward_pointer`). |
+| `src/embed.rs` | Pages drawn by Chromium into subsurfaces of the window: CEF's Wayland embedding, bounds, popups, and the pointer's input over pages forwarded to GPUI (`forward_pointer`). |
 | `src/browser.rs` | The window: toolbar layout, tabs, the Smart Search field, actions and key bindings. |
 | `src/subsurface.rs` | What GPUI draws over the page (the floating toolbar, menus, suggestions), in subsurfaces above it (`Overlay`); the window's idle inhibitor (`KeepAwake`). |
 | `src/dmabuf.rs` | Exports the overlays' buffers from GPUI's Vulkan device as dmabufs, for the compositor. |
-| `src/frame_rate.rs` | The pages' frame rate: the display's, or 30 fps while frames change little. |
 | `src/tab_widths.rs`, `src/motion.rs`, `src/fades.rs` | Tab widths and their animation, Hyprland's animation timings, hover fades. |
 | `src/toolbar.rs`, `src/theme.rs`, `src/menu.rs` | Toolbar pieces and icons (`assets/icons`), colors and font from the Omarchy theme, the context menu. |
 | `src/suggest.rs` | Smart Search suggestions and inline completion. |
@@ -52,7 +51,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 ## Threads
 
 - GPUI's main thread owns the window, the views and each browser's `State` (`client.rs`).
-- CEF runs its own UI thread (`multi_threaded_message_loop`). Handlers run there and never touch `State`: they send closures to the inbox, which GPUI's thread applies in order before `webview::flush_all` lets the views react. Only whether the page may have focus, and its frame rate (`embed::Pacing`), are shared directly (`Shared`), because CEF's handlers read them, or set them as frames come.
+- CEF runs its own UI thread (`multi_threaded_message_loop`). Handlers run there and never touch `State`: they send closures to the inbox, which GPUI's thread applies in order before `webview::flush_all` lets the views react. Only whether the page may have focus, and whether a page has loaded in it, are shared directly (`Shared`), because CEF's handlers read the one and set the other.
 - GPUI's thread calls CEF's browser, host and frame methods directly; CEF posts them to its thread. Creating a browser has to happen on CEF's thread (`cef_app::on_ui_thread`). GPUI's thread may wait on CEF's, never the reverse, so nothing deadlocks.
 - Chromium shares GPUI's Wayland connection and commits its pages' frames itself, on its own threads. The pointer's input over a page reaches Chromium from the compositor; a thread of embed.rs's own (`brwsr-pointer`, with its own event queue on GPUI's connection) passes it to GPUI too, as GPUI events.
 - The library, settings and downloads sit behind mutexes: the `brwsr://` pages read and change them on CEF's IO thread, the download handler on CEF's UI thread, and GPUI's thread reads them as it draws. A change the toolbar shows calls `toolbar::changed`, which redraws the windows (`refresh_windows` redraws cached views too). Take the settings lock before the downloads lock where both are needed (`Shown::read` in `browser.rs`), and the library's before the favicons' (`Library::prune_favicons`).
@@ -91,7 +90,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 
 ## Decisions
 
-- The 30 fps mode (`frame_rate.rs`) stays, though it costs MotionMark most of its score (295 against 1260 without it). Off screen, as brwsr drew pages before 0.15, Chromium redrew the whole page for every frame, so a small animation (Wikipedia's pulsing dot) kept the GPU 20% busy at 165 Hz, 3 W. MotionMark lowers its load as the frame rate drops, which shrinks its changes further, so its Multiply and Suits tests end at almost nothing; Speedometer is the same either way. Small animations run at 30 fps until there's input. Don't change it without asking.
+- Pages draw at the display's rate, as in Chrome: brwsr caps no frame rate that Chrome doesn't. A 30 fps mode for pages whose frames changed little (until 0.16.3) held MotionMark at 423 against 1520 without it (Chrome: 1684), to save 2.3 W on an idle page with a small animation.
 - Downloads save without a dialog, and a page may download several files without input between (Chromium would ask; the permission handler in `client.rs` allows it). brwsr has no prompts to ask with.
 - The settings button can't be hidden: it's the way back to the settings.
 
