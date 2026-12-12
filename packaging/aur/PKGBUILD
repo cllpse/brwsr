@@ -1,0 +1,41 @@
+# Maintainer: cllpse
+
+# The release archive from GitHub: brwsr and the CEF runtime it runs on,
+# built by package.sh. Installed system-wide, where install.sh installs for
+# one user in ~/.local.
+pkgname=brwsr-bin
+pkgver=0.16.4
+pkgrel=1
+pkgdesc='A fast Wayland web browser for Omarchy and Hyprland: Chromium through CEF, with a Rust (GPUI) window'
+arch=('x86_64')
+url='https://github.com/cllpse/brwsr'
+license=('MIT')
+# What brwsr and libcef.so link, and what brwsr loads itself (Wayland, a
+# Vulkan driver for GPUI's drawing). glib2's gdbus shows downloads in the file
+# manager, and xdg-utils opens them.
+depends=(
+  'alsa-lib' 'at-spi2-core' 'cairo' 'dbus' 'expat' 'gcc-libs' 'glib2' 'glibc'
+  'libcups' 'libx11' 'libxcb' 'libxcomposite' 'libxdamage' 'libxext'
+  'libxfixes' 'libxkbcommon' 'libxrandr' 'mesa' 'nspr' 'nss' 'pango'
+  'systemd-libs' 'vulkan-driver' 'wayland' 'xdg-utils'
+)
+provides=('brwsr')
+conflicts=('brwsr')
+# Built and stripped by package.sh already.
+options=('!strip' '!debug')
+source=("https://github.com/cllpse/brwsr/releases/download/v${pkgver}/brwsr-${pkgver}-x86_64.tar.zst")
+sha256sums=('bf3c8584ec959974053ae72308676cb4cec309e4ccce7f81e83629791bea8f9b')
+
+package() {
+  cd "brwsr-${pkgver}-x86_64"
+  install -d "$pkgdir/opt/brwsr"
+  cp -a app/. "$pkgdir/opt/brwsr/"
+  install -d "$pkgdir/usr/bin"
+  ln -s /opt/brwsr/brwsr "$pkgdir/usr/bin/brwsr"
+  sed 's|@BIN@|/usr/bin/brwsr|' brwsr.desktop | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/brwsr.desktop"
+  install -Dm644 brwsr.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/brwsr.svg"
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  for notice in LICENSE THIRD-PARTY-NOTICES.txt CREDITS.html; do
+    ln -s "/opt/brwsr/$notice" "$pkgdir/usr/share/licenses/$pkgname/$notice"
+  done
+}

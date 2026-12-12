@@ -87,6 +87,18 @@ brwsr-0.16.4-x86_64/install.sh
 
 It installs for your user, without root, and adds brwsr to the app launcher. A newer release's `install.sh` updates it, and `install.sh --uninstall` removes it; your profile in `~/.local/share/brwsr` stays either way.
 
+### As a pacman package
+
+`packaging/aur` has a recipe for a pacman package, `brwsr-bin`, made from the same release archive, so pacman tracks the files and removes them cleanly. It installs for everyone, in `/opt/brwsr`, with `brwsr` in `/usr/bin`. It's not on the AUR yet: build it from a clone of this repository.
+
+```sh
+git clone https://github.com/cllpse/brwsr
+cd brwsr/packaging/aur
+makepkg -si
+```
+
+`makepkg` downloads the release named in the recipe, checks it against its SHA-256 and asks for your password to install it. To update, `git pull` and run `makepkg -si` again; `sudo pacman -R brwsr-bin` removes it. Use either the package or `install.sh`, not both: run `install.sh --uninstall` first if you installed that way, since the copy in your home folder would stay in front of the package's.
+
 To make it the default browser, run `xdg-settings set default-web-browser brwsr.desktop`, which is what `omarchy default browser` does. Links from other apps then open as tabs in its window.
 
 ## Keys and mouse

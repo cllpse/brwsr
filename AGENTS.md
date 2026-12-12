@@ -44,7 +44,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `patches/gpui-pre-linux` | GPUI's Linux platform, patched to use the data-control protocol for the clipboard, so Chromium's `wl_data_device` is the window's only one (see the Clipboard part of `docs/how-it-works.md`). `patches/gpui-pre-linux.diff` is the change. |
 | `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to copy part of each frame out (for the overlays); also to draw external textures and report when something covers them, which only the off-screen path used. `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
 | `cef.sh` | CEF with the proprietary codecs and the Wayland embedding, from cllpse/brwsr-cef's releases, into `.cef/`. |
-| `packaging/`, `package.sh` | The release: `.desktop` entry, `install.sh`, license notices. |
+| `packaging/`, `package.sh` | The release: `.desktop` entry, `install.sh`, license notices. `packaging/aur` is the pacman package `brwsr-bin`, made from the release archive. |
 | `bench/` | The benchmarks (see below). |
 | `src/old.*.rs`, `src/OLD.md`, `docs/old.how-it-works.md`, `bench/old.*.py` | The off-screen path, removed in 0.15, kept for reference and not built: `src/OLD.md` says what each file was. |
 
@@ -81,6 +81,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 2. `./package.sh` builds `dist/brwsr-<version>-x86_64.tar.zst` and its `.sha256`: the browser and the CEF runtime, stripped of debug symbols, built in `target/package` with this machine's paths left out, plus the `.desktop` entry, icon (`assets/brwsr.svg`), license notices and `install.sh`.
 3. Check it installs: extract it and run `install.sh` (close brwsr first).
 4. Commit "Release <version>", tag `v<version>`, push both, then `gh release create v<version> dist/brwsr-<version>-x86_64.tar.zst dist/brwsr-<version>-x86_64.tar.zst.sha256 --title "brwsr <version>"`, with notes as earlier releases': What's new, Install or update, Known limits.
+5. Update `packaging/aur`: set `pkgver` (and `pkgrel=1`) and `sha256sums` to the archive's `.sha256` in `PKGBUILD`, run `makepkg --printsrcinfo > .SRCINFO` there, check it builds with `makepkg` (in a copy, outside the tree), and commit both.
 
 ## Upgrading CEF
 
