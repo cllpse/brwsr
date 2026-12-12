@@ -112,19 +112,19 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 
 ## Performance
 
-Against Google Chrome on the same Chromium version, so Blink and V8 are the same and the differences are everything around them. Measured with brwsr 0.15 on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; one round of `bench/suite.py`, so differences of a few percent are noise. Lower is better, except frame rates and scores. The last column compares brwsr with Chrome: ↑ where brwsr does better, by how much, ↓ where it does worse, and – where the two are within 5% of each other.
+Against Google Chrome on the same Chromium version, so Blink and V8 are the same and the differences are everything around them. Measured with brwsr 0.15 on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; one round of `bench/suite.py`, so differences of a few percent are noise. Lower is better, except frame rates and scores. The last column compares brwsr with Chrome: ↑ where brwsr does better, by how much, ↓ where it does worse, and none where the two are within 5% of each other.
 
 | | brwsr | Chrome | Difference |
 |---|---|---|---|
-| Startup: launch to window | 0.28 s | 0.28 s | – |
+| Startup: launch to window | 0.28 s | 0.28 s | none |
 | Startup: memory, one page open | **182 MB** | 213 MB | ↑ 15% |
-| Scrolling: frame rate | 165 fps | 165 fps | – |
-| Scrolling: frame time, 95th percentile | 6.2 ms | 6.2 ms | – |
-| Scrolling: CPU, power | 17%, 14.2 W | 17%, 14.3 W | –, – |
-| WebGL: frame rate, power | 165 fps, 25.3 W | 160 fps, **23.6 W** | –, ↓ 7% |
-| 4K video at 60 fps: frames dropped, power | 0, **11.7 W** | 0, 12.3 W | –, – |
+| Scrolling: frame rate | 165 fps | 165 fps | none |
+| Scrolling: frame time, 95th percentile | 6.2 ms | 6.2 ms | none |
+| Scrolling: CPU, power | 17%, 14.2 W | 17%, 14.3 W | none, none |
+| WebGL: frame rate, power | 165 fps, 25.3 W | 160 fps, **23.6 W** | none, ↓ 7% |
+| 4K video at 60 fps: frames dropped, power | 0, **11.7 W** | 0, 12.3 W | none, none |
 | 40 tabs at rest: CPU | **3.0%** | 9.3% | ↑ 68% |
-| 20 popular sites loaded: memory (1) | **2.74 GB** | 2.82 GB | – |
+| 20 popular sites loaded: memory (1) | **2.74 GB** | 2.82 GB | none |
 | Speedometer 3.1 (2) | 23.3 ± 6.3 | **29.9 ± 7.6** | ↓ 22% |
 
 1. brwsr blocks ads on them; Chrome ran without an ad blocker.
