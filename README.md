@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brwsr.svg" width="256" height="256" alt="brwsr">
+  <img src="assets/brwsr.svg" width="128" height="128" alt="brwsr">
 </p>
 
 <img alt="preview" src="assets/preview.png" />
