@@ -4,6 +4,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 ## Unreleased
 
+- **Incognito windows.** Ctrl+Shift+N, or Omarchy's private-window key, opens an incognito window, its tabs in an outline led by a mask: cookies and site data of its own, kept in memory and gone when it closes, and no history, open tabs or downloads list saved. Ad blocking works there too, and settings are shared: a change in either window shows in both.
 - The speaker on a tab playing sound is in the theme's orange (the accent where a theme has none).
 
 ## 0.16.6 (12 December 2026)

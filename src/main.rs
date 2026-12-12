@@ -2,7 +2,8 @@
 //! (CEF) for the pages, which it draws into the window itself (see
 //! embed.rs). Runs natively on Wayland.
 //!
-//! Usage: `./run.sh [--start-fullscreen] [url or search]...` (see `USAGE`)
+//! Usage: `./run.sh [--incognito] [--start-fullscreen] [url or search]...`
+//! (see `USAGE`)
 //!
 //!   BRWSR_NO_SANDBOX=1      turn Chromium's sandbox off
 //!   BRWSR_NO_ADBLOCK=1      don't block ads and trackers (see adblock.rs)
@@ -22,6 +23,7 @@ mod embed;
 mod extensions;
 mod fades;
 mod favicons;
+mod incognito;
 mod floating;
 mod library;
 mod menu;
@@ -48,10 +50,12 @@ pub const APP_ID: &str = env!("CARGO_PKG_NAME");
 /// What `brwsr --help` prints. Omarchy's launcher reads a browser's help to
 /// tell which flag opens a private window, so it must not start a browser.
 const USAGE: &str = "\
-Usage: brwsr [--start-fullscreen] [url or search]...
+Usage: brwsr [--incognito] [--start-fullscreen] [url or search]...
 
 Opens each URL or search in a tab. While brwsr is running, they open in its
-window instead, which comes forward; without any, a new tab opens there.";
+window instead, which comes forward; without any, a new tab opens there.
+--incognito opens them in an incognito window, which saves nothing, the same
+way.";
 
 fn main() {
     if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
@@ -87,6 +91,9 @@ fn main() {
                     embed::stop_pointer();
                     webview::close_all(cx);
                     cef_app::shutdown();
+                    if incognito::on() {
+                        incognito::clear();
+                    }
                     subsurface::quitting();
                     cx.quit();
                 }
@@ -145,11 +152,19 @@ fn main() {
 
 /// Starts CEF, and what needs it.
 fn start_cef(args: &cef::args::Args, surfaces: embed::Surfaces) {
+    if incognito::on() {
+        incognito::prepare();
+    }
     cef_app::initialize(args, surfaces);
     // After CEF's start, which ends a launch that hands its URLs to a
     // running brwsr.
-    perf::init();
+    settings::watch();
     adblock::start();
+    if incognito::on() {
+        // Nothing of incognito is logged, kept or pruned.
+        return;
+    }
+    perf::init();
     extensions::start();
     // Favicons of sites gone from history and bookmarks, as of last time.
     std::thread::spawn(|| {

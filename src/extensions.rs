@@ -115,7 +115,7 @@ pub fn start() {
 }
 
 fn enabled() -> bool {
-    std::env::var_os("BRWSR_NO_EXTENSIONS").is_none()
+    std::env::var_os("BRWSR_NO_EXTENSIONS").is_none() && !crate::incognito::on()
 }
 
 /// Whether the settings have Proton Pass on.

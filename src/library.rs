@@ -61,7 +61,9 @@ static LIBRARY: LazyLock<Mutex<Library>> = LazyLock::new(|| {
     Mutex::new(Library {
         history: read(HISTORY_FILE),
         bookmarks: read(BOOKMARKS_FILE),
-        persist: true,
+        // Incognito reads them, for suggestions, but saves nothing: what it
+        // adds lasts until it quits (see incognito.rs).
+        persist: !crate::incognito::on(),
     })
 });
 

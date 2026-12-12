@@ -100,6 +100,10 @@ fn swap_red_blue(pixels: &mut [u8]) {
 }
 
 fn save(host: &str, image: &RenderImage) {
+    // Incognito keeps no favicons of the sites it visits.
+    if crate::incognito::on() {
+        return;
+    }
     let Some(path) = path(host) else {
         return;
     };

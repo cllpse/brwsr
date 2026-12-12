@@ -214,18 +214,21 @@ pub fn execute_subprocess(args: &args::Args) -> Option<i32> {
 /// shares GPUI's Wayland connection (`surfaces`), to embed pages in its
 /// window (see embed.rs).
 pub fn initialize(args: &args::Args, surfaces: crate::embed::Surfaces) {
-    let _ = EXTENSIONS.set(crate::extensions::installed());
+    let incognito = crate::incognito::on();
+    let _ = EXTENSIONS.set(if incognito { Vec::new() } else { crate::extensions::installed() });
 
-    // Cookies, history and caches persist here.
-    let root = data_dir();
+    // Cookies, history and caches persist here; incognito, in memory, with
+    // what Chromium writes anyway in a root of its own (see incognito.rs).
+    let root = if incognito { crate::incognito::root() } else { data_dir() };
+    let profile = if incognito { String::new() } else { root.join("profile").to_string_lossy().into_owned() };
     let settings = Settings {
         // Chromium's sandbox needs a setuid helper or unprivileged user
         // namespaces. BRWSR_NO_SANDBOX=1 turns it off if neither works.
         no_sandbox: std::env::var_os("BRWSR_NO_SANDBOX").is_some() as _,
         multi_threaded_message_loop: 1,
         root_cache_path: root.to_string_lossy().as_ref().into(),
-        cache_path: root.join("profile").to_string_lossy().as_ref().into(),
-        persist_session_cookies: 1,
+        cache_path: profile.as_str().into(),
+        persist_session_cookies: (!incognito) as _,
         log_severity: LogSeverity::WARNING,
         ..Default::default()
     };

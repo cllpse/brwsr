@@ -218,6 +218,41 @@ static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
     })
 });
 
+/// How often `watch` looks for changes another brwsr saved.
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Follows changes to the settings that another brwsr saves: an ordinary
+/// brwsr and an incognito one run side by side and share them (see
+/// incognito.rs), and either's settings page may change them. The file's
+/// time is looked at each `WATCH_EVERY`; read anew when it changed, what
+/// differs replaces these settings, and the windows follow. A change saved
+/// here changes the time too, and reads the same.
+pub fn watch() {
+    let path = crate::cef_app::data_dir().join(FILE);
+    let modified = move || std::fs::metadata(&path).and_then(|file| file.modified()).ok();
+    let spawned = std::thread::Builder::new().name("brwsr-settings".into()).spawn(move || {
+        let mut seen = modified();
+        loop {
+            std::thread::sleep(WATCH_EVERY);
+            let now = modified();
+            if now == seen {
+                continue;
+            }
+            seen = now;
+            let saved: Saved = crate::library::read(FILE);
+            let mut settings = lock();
+            if serde_json::to_vec(&saved).ok() != serde_json::to_vec(&settings.saved).ok() {
+                settings.saved = saved;
+                drop(settings);
+                crate::toolbar::changed();
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        eprintln!("brwsr: won't follow settings changed elsewhere: {error}");
+    }
+}
+
 /// The settings, loaded on first use.
 pub fn lock() -> MutexGuard<'static, Settings> {
     SETTINGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())

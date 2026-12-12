@@ -46,12 +46,14 @@ brwsr has the web platform of Chrome 158, but not Chrome's own UI. CEF draws pag
 
 - Extensions other than Proton Pass.
 - Camera, microphone, location and notifications. There's no prompt to ask you with, so pages are refused, and video calls can't use your camera or microphone.
-- Find in page, a DevTools window and private windows. Omarchy's private-window key (Super+Shift+Alt+B) opens an ordinary tab.
+- Find in page and a DevTools window.
 - Ad blocking's scriptlets, `$redirect` and procedural filters, and turning blocking off for a site.
 
 ## Privacy
 
 History, bookmarks, downloads and settings stay on your computer, in `~/.local/share/brwsr`. There's no account and no sync, and brwsr sends no usage statistics or crash reports. Sites' icons come from the sites themselves, when you visit them.
+
+**Incognito**: Ctrl+Shift+N, or Omarchy's private-window key (Super+Shift+Alt+B), opens an incognito window, its tabs in an outline led by a mask, with cookies and site data of its own, kept in memory and gone when it closes. It saves no history, open tabs, favicons or downloads list; files you download stay in `~/Downloads`. Ad blocking works there as in other windows, and its settings are the same: a change in either window shows in both. Proton Pass isn't loaded in it, as Chrome runs no extension in incognito by default. Suggestions still come from your ordinary history and bookmarks, and a bookmark added in incognito lasts until it closes.
 
 Besides the pages you open, brwsr connects to:
 
@@ -107,6 +109,7 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 | Keys | Does |
 |---|---|
 | Ctrl+T, Ctrl+W | New tab, close tab |
+| Ctrl+Shift+N | Incognito window (in one, a new tab) |
 | Ctrl+Shift+T | Reopen the tab closed last; after those since the start, the tabs open when brwsr last closed |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab |
 | Ctrl+Shift+Page Up, Page Down | Move the tab left, right |

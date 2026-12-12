@@ -80,7 +80,8 @@ pub struct Downloads {
 }
 
 static DOWNLOADS: LazyLock<Mutex<Downloads>> = LazyLock::new(|| {
-    let mut list: Vec<Download> = crate::library::read(FILE);
+    // Incognito lists only its own downloads, and saves no list.
+    let mut list: Vec<Download> = if crate::incognito::on() { Vec::new() } else { crate::library::read(FILE) };
     // Those still going when brwsr last quit didn't finish.
     for download in &mut list {
         if download.status == Status::Going {
@@ -89,7 +90,7 @@ static DOWNLOADS: LazyLock<Mutex<Downloads>> = LazyLock::new(|| {
     }
     Mutex::new(Downloads {
         list,
-        persist: true,
+        persist: !crate::incognito::on(),
     })
 });
 

@@ -86,6 +86,24 @@ const SEPARATOR_HEIGHT: f32 = 22.;
 /// Between the window's edges and the pills, and between pills.
 const TOOLBAR_PADDING: f32 = 10.;
 const PILL_GAP: f32 = 20.;
+/// An incognito window's tabs pill sits in a capsule (see incognito.rs), as
+/// far out from it on all sides as the floating toolbar's padding, so that
+/// floating, the capsule is as tall as the toolbar; a mask leads it. Its
+/// sizes are the design's, 1.25 times, as the toolbar's are. The capsule is
+/// an outline, inset from its edges, and its width and inset are within the
+/// inset and the lead: floating, it doesn't trace the toolbar's own edge.
+/// The outline and its inset fill the inset, so the outline meets the pill.
+const INCOGNITO_INSET: f32 = 8.;
+const INCOGNITO_OUTLINE: f32 = 3.;
+const INCOGNITO_OUTLINE_INSET: f32 = 5.;
+/// The space on either side of the mask, between the outline and the pill:
+/// what the lead leaves of the room before the pill, halved, so the mask is
+/// in the middle of it. Its glyph is centered in its box.
+const INCOGNITO_MASK_SPACE: f32 = (2. * INCOGNITO_LEAD - INCOGNITO_OUTLINE - INCOGNITO_OUTLINE_INSET) / 2.;
+const INCOGNITO_ICON: f32 = 30.;
+const INCOGNITO_LEAD: f32 = 15.;
+/// The room the capsule takes beyond the pill's.
+const INCOGNITO_ROOM: f32 = 2. * INCOGNITO_LEAD + INCOGNITO_ICON + INCOGNITO_INSET;
 
 /// Floating over the page, the toolbar is this far from the window's bottom
 /// or top edge, and this share of the window's width in from each side.
@@ -229,7 +247,8 @@ actions!(
         ToggleBookmark,
         ToggleFullscreen,
         ReopenTab,
-        ResetZoom
+        ResetZoom,
+        NewIncognitoWindow
     ]
 );
 
@@ -255,6 +274,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-d", ToggleBookmark, None),
         KeyBinding::new("f11", ToggleFullscreen, None),
         KeyBinding::new("ctrl-0", ResetZoom, None),
+        KeyBinding::new("ctrl-shift-n", NewIncognitoWindow, None),
         // GPUI Kit's window root takes Tab and Shift+Tab to move the focus
         // between its controls; in a page, they move it between the page's.
         KeyBinding::new("tab", NoAction, Some(crate::webview::KEY_CONTEXT)),
@@ -534,6 +554,15 @@ impl Render for BrowserWindow {
             .on_mouse_up_out(back, navigate(browser, WebView::go_back))
             .on_mouse_up(forth, navigate(browser, WebView::go_forward))
             .on_mouse_up_out(forth, navigate(browser, WebView::go_forward))
+            // An incognito window: from incognito, a new tab in it, which
+            // is what starting another would do (see incognito.rs).
+            .on_action(forward::<NewIncognitoWindow>(browser, |b, window, cx| {
+                if crate::incognito::on() {
+                    b.open_tab(None, window, cx);
+                } else {
+                    crate::incognito::open_window();
+                }
+            }))
             .on_action(forward::<NewTab>(browser, |b, window, cx| {
                 b.open_tab(None, window, cx)
             }))
@@ -1471,8 +1500,13 @@ impl Browser {
     }
 
     /// Records the page `view` shows in history: a visit when it's a new
-    /// one, else its title, which comes in after the address.
+    /// one, else its title, which comes in after the address. Not in
+    /// incognito.
     fn record_visit(&mut self, view: &Entity<WebView>, cx: &App) {
+        // Incognito keeps no history (see incognito.rs).
+        if crate::incognito::on() {
+            return;
+        }
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.view.as_ref() == Some(view)) else {
             return;
         };
@@ -2946,7 +2980,8 @@ impl Render for Browser {
             - toolbar::pill_width(left)
             - toolbar::pill_width(right)
             - if left > 0 { 2. * PILL_GAP } else { PILL_GAP }
-            - 2. * TAB_INSET;
+            - 2. * TAB_INSET
+            - if crate::incognito::on() { INCOGNITO_ROOM } else { 0. };
         let now = Instant::now();
         self.tab_target = tab_widths::target(middle, self.tabs.len(), TAB_GAP);
         // The floating toolbar is only as wide as its tabs need.
@@ -3085,8 +3120,8 @@ impl Render for Browser {
                         }),
                 )
             })
-            .child(
-                pill()
+            .child({
+                let tabs = pill()
                     .id("tabs")
                     .bg(look.pill)
                     .flex_1()
@@ -3127,8 +3162,30 @@ impl Render for Browser {
                             .ml(px(-scroll))
                             .children(tabs),
                     )
-                    .when(overflow > 0., |this| this.children(tab_fades(scroll, overflow, &look))),
-            )
+                    .when(overflow > 0., |this| this.children(tab_fades(scroll, overflow, &look)));
+                // Incognito, the pill sits in a capsule outlined in the
+                // theme's text color, led by a mask in the same color: dark
+                // under a light theme, light under a dark one.
+                if crate::incognito::on() {
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(INCOGNITO_MASK_SPACE))
+                        .m(px(INCOGNITO_OUTLINE_INSET))
+                        .p(px(INCOGNITO_INSET - INCOGNITO_OUTLINE - INCOGNITO_OUTLINE_INSET))
+                        .pl(px(INCOGNITO_MASK_SPACE))
+                        .rounded(px(toolbar::PILL_HEIGHT / 2. + INCOGNITO_INSET - INCOGNITO_OUTLINE_INSET))
+                        .border(px(INCOGNITO_OUTLINE))
+                        .border_color(look.text)
+                        .child(icon(Icon::Incognito, INCOGNITO_ICON).text_color(look.text))
+                        .child(tabs)
+                        .into_any_element()
+                } else {
+                    tabs.into_any_element()
+                }
+            })
             .child(
                 pill()
                     .px(px(toolbar::PILL_PADDING))

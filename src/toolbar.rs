@@ -77,6 +77,8 @@ pub enum Icon {
     /// In place of a page's favicon while it has none, or a tab's before it
     /// has a page.
     NoFavicon,
+    /// A mask, before the tabs of an incognito window.
+    Incognito,
 }
 
 impl Icon {
@@ -96,6 +98,7 @@ impl Icon {
             Icon::Sound => "brwsr/sound.svg",
             Icon::Fresh => "brwsr/fresh.svg",
             Icon::NoFavicon => "brwsr/no-favicon.svg",
+            Icon::Incognito => "brwsr/incognito.svg",
         }
     }
 }
@@ -165,6 +168,10 @@ const ICONS: &[(&str, &[u8])] = &[
     (
         "brwsr/bookmark-filled.svg",
         include_bytes!("../assets/icons/bookmark-filled.svg"),
+    ),
+    (
+        "brwsr/incognito.svg",
+        include_bytes!("../assets/icons/incognito.svg"),
     ),
 ];
 

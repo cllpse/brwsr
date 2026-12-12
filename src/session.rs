@@ -38,8 +38,11 @@ impl Session {
         Self { tabs, active: front }
     }
 
-    /// What the last run left, if it left any tabs.
+    /// What the last run left, if it left any tabs; incognito has none.
     pub fn last() -> Option<Self> {
+        if crate::incognito::on() {
+            return None;
+        }
         let session: Self = crate::library::read(FILE);
         (!session.tabs.is_empty()).then(|| Self {
             active: session.active.min(session.tabs.len() - 1),
@@ -47,8 +50,11 @@ impl Session {
         })
     }
 
+    /// Saves the tabs, except incognito's, which aren't kept.
     pub fn save(&self) {
-        crate::library::write(FILE, self);
+        if !crate::incognito::on() {
+            crate::library::write(FILE, self);
+        }
     }
 }
 
