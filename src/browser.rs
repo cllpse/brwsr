@@ -18,7 +18,8 @@ use crate::{
     fades::Fades,
     favicons,
     library, motion, pages,
-    settings::{self, Button, Position, Show},
+    session::Session,
+    settings::{self, Button, Position, Show, Toggle},
     theme::Look,
     toolbar::{self, Icon, icon, icon_button, pill},
     menu::ContextMenu,
@@ -612,6 +613,11 @@ pub struct Browser {
     editing: bool,
     /// Closed tabs' places and pages, the last closed last, to reopen.
     closed: Vec<(usize, String)>,
+    /// The tabs open when brwsr last closed, until reopened: Ctrl+Shift+T
+    /// opens them once `closed` is empty, as in Chrome (see `session.rs`).
+    last_session: Option<Session>,
+    /// The tabs as last saved, to save them again only when they change.
+    saved_session: Session,
     /// Tabs closed as they turned out to be downloads, kept open out of
     /// sight until their downloads end: CEF stops reporting on a download
     /// once its browser closes.
@@ -744,6 +750,8 @@ impl Browser {
             address_text: String::new(),
             editing: false,
             closed: Vec::new(),
+            last_session: Session::last(),
+            saved_session: Session::default(),
             parked: Vec::new(),
             active_hovered: false,
             grab_hovered: false,
@@ -782,14 +790,81 @@ impl Browser {
             .filter(|arg| !arg.starts_with("--"))
             .map(|arg| to_url(&arg))
             .collect();
-        if start.is_empty() {
+        // Continuing where it left off, last time's tabs open first, the
+        // one in front then in front, and links it was started with after
+        // them, in front, as in Chrome.
+        let restore = crate::settings::lock().is_on(Toggle::RestoreTabs);
+        let restored = match browser.last_session.take() {
+            Some(session) if restore => {
+                browser.restore_session(&session, window, cx);
+                true
+            }
+            last => {
+                browser.last_session = last;
+                false
+            }
+        };
+        if start.is_empty() && !restored {
             start.push(HOME_URL.into());
         }
-        for url in start {
-            browser.open_tab(Some(url), window, cx);
+        let first = browser.tabs.len();
+        for url in &start {
+            let ix = browser.tabs.len();
+            browser.insert_tab(ix);
+            browser.create_view(ix, url, window, cx);
         }
-        browser.activate(0, window, cx);
+        let front = if start.is_empty() { browser.active } else { first };
+        browser.activate(front, window, cx);
+        // Saved as they change, from now on.
+        cx.observe_self(|this, cx| this.save_session(cx)).detach();
         browser
+    }
+
+    /// Opens the tabs of `session` after the others, hidden but the one in
+    /// front, which comes to the front. A lone tab at the home page, or
+    /// without a page, gives way to them, as Chrome's new tab page does.
+    fn restore_session(&mut self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
+        let lone = self.tabs.len() == 1
+            && self.tabs[0].view.as_ref().is_none_or(|view| {
+                let url = view.read(cx).url();
+                url.is_empty() || url == HOME_URL
+            });
+        if lone {
+            self.tabs.clear();
+            self.active = 0;
+        }
+        let first = self.tabs.len();
+        for url in &session.tabs {
+            let ix = self.tabs.len();
+            self.insert_tab(ix);
+            // Not new to the user: no unseen mark.
+            self.tabs[ix].fresh = false;
+            let view = self.create_view(ix, url, window, cx);
+            view.update(cx, |view, _| view.set_hidden(true));
+        }
+        // Widths kept for closing tabs under the pointer would leave them
+        // no room.
+        self.frozen_widths = None;
+        self.activate(first + session.active, window, cx);
+    }
+
+    /// Saves the tabs, when they've changed (see `session.rs`). Not while
+    /// the window has none, as its last tab closes: those it had stay.
+    fn save_session(&mut self, cx: &App) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let urls: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.view.as_ref().map(|view| view.read(cx).url()).unwrap_or_default())
+            .collect();
+        let session = Session::new(urls.iter().map(String::as_str), self.active);
+        if session.tabs.is_empty() || session == self.saved_session {
+            return;
+        }
+        session.save();
+        self.saved_session = session;
     }
 
     fn active_view(&self) -> Option<&Entity<WebView>> {
@@ -1356,9 +1431,13 @@ impl Browser {
         self.frozen_widths.get_or_insert(self.tab_target);
     }
 
-    /// Opens the tab closed last again, where it was, at the page it showed.
+    /// Opens the tab closed last again, where it was, at the page it showed;
+    /// with none, the tabs open when brwsr last closed.
     fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((ix, url)) = self.closed.pop() else {
+            if let Some(session) = self.last_session.take() {
+                self.restore_session(&session, window, cx);
+            }
             return;
         };
         let ix = ix.min(self.tabs.len());

@@ -388,12 +388,13 @@ fn settings_page(settings: &Settings) -> String {
         .chain([row(None, "Settings", "Right", "Opens this page. Always shown.")])
         .collect();
     let content = format!(
-        r#"<h2>Toolbar</h2>{}<h2>Position</h2>{}<h2>While displayed on top</h2>{}<h2>Toolbar buttons</h2>{}<h2>Zoom</h2>{}<h2>Extensions</h2>{}"#,
+        r#"<h2>Toolbar</h2>{}<h2>Position</h2>{}<h2>While displayed on top</h2>{}<h2>Toolbar buttons</h2>{}<h2>Zoom</h2>{}<h2>Start</h2>{}<h2>Extensions</h2>{}"#,
         toggles(settings, &[Toggle::OnTop, Toggle::Shrink]),
         position_choices(settings),
         show_choices(settings),
         table(SETTINGS_COLUMNS, &rows, ""),
         zoom_choices(settings),
+        toggles(settings, &[Toggle::RestoreTabs]),
         toggles(settings, &[Toggle::ProtonPass]),
     );
     page_html("Settings", &content, Some((SETTINGS_BUTTONS, SETTINGS_ACTIONS)))
@@ -426,6 +427,10 @@ fn toggles(settings: &Settings, list: &[Toggle]) -> String {
             Toggle::ProtonPass => (
                 "Proton Pass",
                 "Installs Proton Pass from the Chrome Web Store, for password autofill, and keeps it up to date. Off by default; turned off, it's removed. Takes effect when brwsr starts again.",
+            ),
+            Toggle::RestoreTabs => (
+                "Continue where you left off",
+                "Opens the tabs that were open when brwsr last closed as it starts. Off, Ctrl+Shift+T opens them, once the tabs closed since it started are reopened.",
             ),
         };
         let _ = write!(

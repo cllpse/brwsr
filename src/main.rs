@@ -28,6 +28,7 @@ mod menu;
 mod motion;
 mod pages;
 mod perf;
+mod session;
 mod settings;
 mod subsurface;
 mod suggest;

@@ -79,10 +79,13 @@ pub enum Toggle {
     /// Proton Pass installed, kept up to date and loaded (see
     /// `extensions.rs`). Off unless turned on.
     ProtonPass,
+    /// The tabs open when brwsr last closed opened again as it starts (see
+    /// `session.rs`). Off, as in Chrome, where Ctrl+Shift+T reopens them.
+    RestoreTabs,
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 3] = [Toggle::OnTop, Toggle::Shrink, Toggle::ProtonPass];
+    pub const ALL: [Toggle; 4] = [Toggle::OnTop, Toggle::Shrink, Toggle::ProtonPass, Toggle::RestoreTabs];
 
     /// Its name in the settings page's requests.
     pub fn key(self) -> &'static str {
@@ -90,6 +93,7 @@ impl Toggle {
             Toggle::OnTop => "on-top",
             Toggle::Shrink => "shrink",
             Toggle::ProtonPass => "proton-pass",
+            Toggle::RestoreTabs => "restore-tabs",
         }
     }
 
@@ -196,6 +200,9 @@ struct Saved {
     /// version, or none) is `DEFAULT_ZOOM`.
     #[serde(skip_serializing_if = "Option::is_none")]
     zoom: Option<u32>,
+    /// Whether last time's tabs open as brwsr starts (`Toggle::RestoreTabs`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    restore_tabs: bool,
 }
 
 pub struct Settings {
@@ -230,6 +237,7 @@ impl Settings {
             }),
             Toggle::Shrink => self.saved.shrink,
             Toggle::ProtonPass => self.saved.proton_pass.unwrap_or(false),
+            Toggle::RestoreTabs => self.saved.restore_tabs,
         }
     }
 
@@ -301,6 +309,7 @@ impl Settings {
             }
             Toggle::Shrink => self.saved.shrink = on,
             Toggle::ProtonPass => self.saved.proton_pass = Some(on),
+            Toggle::RestoreTabs => self.saved.restore_tabs = on,
         }
         self.save();
     }

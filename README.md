@@ -72,6 +72,7 @@ Besides the pages you open, brwsr connects to:
 - **Small instead of rising**: at the bottom, the toolbar turns small, as small until used, where the page keeps something under it, instead of rising above it.
 - **Buttons**: hide any of back, forward, reload, new tab, downloads, bookmarks and history, and the tabs' close and bookmark buttons. The settings button always shows.
 - **Zoom**: the size pages open at: 100%, 110%, 125%, 150% (the default) or 200%. It takes effect when brwsr starts again.
+- **Continue where you left off** (off by default): opens the tabs that were open when brwsr last closed as it starts. Off, Ctrl+Shift+T opens them, as in Chrome.
 - **Proton Pass** (off by default): installs it, and keeps it up to date; unchecked, it's removed. Either takes effect when brwsr starts again.
 
 Pages open at 150% zoom unless Settings has another, as in Chrome with its default zoom at 150%.
@@ -106,7 +107,7 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 | Keys | Does |
 |---|---|
 | Ctrl+T, Ctrl+W | New tab, close tab |
-| Ctrl+Shift+T | Reopen the tab closed last |
+| Ctrl+Shift+T | Reopen the tab closed last; after those since the start, the tabs open when brwsr last closed |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab |
 | Ctrl+Shift+Page Up, Page Down | Move the tab left, right |
 | Ctrl+L | Edit the address |
