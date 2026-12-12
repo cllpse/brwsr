@@ -2,7 +2,7 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
-## Unreleased
+## 0.16.9 (12 December 2026)
 
 - An incognito window's tabs are on a pill of the theme's text color, a mask before them, instead of in a capsule.
 
