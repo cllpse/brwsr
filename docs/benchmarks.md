@@ -2,6 +2,44 @@
 
 The full results behind the [README](../README.md)'s table.
 
+## After 0.16.3: no frame rate cap
+
+brwsr 0.16.3 drew a page at 30 fps while its frames changed 2% of it or less; the build after it draws at the display's rate, as Chrome does (see [how-it-works.md](how-it-works.md)). Measured on 2026-12-12 with `bench/suite.py`: one round, three for Speedometer, on the same machine as below. Chrome had updated itself to 159.0.8154.58, a version ahead of brwsr's Chromium 158, so this compares across one Chromium version. Differences of a few percent are noise.
+
+| Metric | What it measures | brwsr | Chrome 159 |
+|---|---|---|---|
+| Startup: window | Launch to the window on screen | 0.28 s | 0.36 s |
+| Startup: page loaded | Launch to a local page's load event | 0.29 s | 0.34 s |
+| Startup: memory | With that one page open | 182 MB | 217 MB |
+| Startup: graphics memory | VRAM and GTT | 406 MB | 245 MB |
+| Scroll: frame rate | A long page scrolled by script, frames per second | 165 | 165 |
+| Scroll: frame time, 95th percentile | Time between the page's frames | 6.2 ms | 6.2 ms |
+| Scroll: CPU | While scrolling | 17% | 16% |
+| Scroll: GPU busy | The whole GPU | 32% | 31% |
+| Scroll: power | While scrolling | 14.2 W | 14.7 W |
+| WebGL: frame rate | A GPU-bound WebGL animation, frames per second | 161 | 160 |
+| WebGL: CPU | While animating | 19% | 17% |
+| WebGL: power | While animating | 22.8 W | 23.2 W |
+| 4K video: frames | VP9 2160p at 60 fps: frames shown per second, dropped | 60, 0 | 60, 0 |
+| 4K video: CPU | While playing | 14% | 13% |
+| 4K video: power | While playing | 11.7 W | 11.9 W |
+| Audio: CPU | Music playing in a background tab | 3.5% | 4.4% |
+| Audio: power (1) | Music playing in a background tab | 6.7 W | 14.1 W |
+| 40 tabs: load time | Opening 40 local pages at once, until all loaded | 0.7 s | 0.8 s |
+| 40 tabs: CPU after | Once loaded, at rest | 3.2% | 9.2% |
+| 40 tabs: power after | Once loaded, at rest | 10.5 W | 11.3 W |
+| 40 tabs: memory | Once loaded | 1065 MB | 1120 MB |
+| 20 sites: load time (2) | Opening 20 popular sites at once, until all loaded | 5.5 s | 6.8 s |
+| 20 sites: memory (2) | Once loaded | 2498 MB | 2837 MB |
+| Speedometer 3.1 (3) | JavaScript and DOM work: score, three runs | 25.1, 25.6, 25.9 | 31.3, 31.7, 32.1 |
+| MotionMark 1.3.1 | Graphics under load, shortened to 8 s a test: score | 1615 ± 9% | 1722 ± 12% |
+
+1. Chrome's power with audio was 7.5 W the day before; something else in Chrome was busy this round.
+2. brwsr blocks ads on them; Chrome ran without an ad blocker. The CPU and power once loaded swing widely between rounds in every browser, and aren't listed.
+3. The same in brwsr 0.16.3, with the 30 fps mode, without it, and without ad blocking: 25.5 in three rounds each.
+
+The 30 fps mode, measured with 0.16.3 that morning: MotionMark scored 423 with it and 1520 without it. It saved 2.3 W on an idle page whose only motion was a small pulsing dot (6.8 W against 9.1 W, and 6% of brwsr's CPU against 12%). Chrome has no such cap, so it was removed.
+
 ## 0.15: pages drawn into the window
 
 brwsr 0.15 has Chromium draw each page straight into the window (see [how-it-works.md](how-it-works.md)), where 0.14 and earlier drew pages off screen and showed the frames. Measured on 2026-12-11 with `bench/suite.py`: one round, on the same machine as below, with Google Chrome 158.0.8127.107. The 0.15 column is the embedding build just before the release, which differs from 0.15.0 only in code for the old path that it no longer ran, and in a diagnostic log line in CEF; the 0.14 column is the installed 0.14.0. One round is noisier than the medians below: differences of a few percent are noise.
@@ -39,7 +77,7 @@ brwsr 0.15 has Chromium draw each page straight into the window (see [how-it-wor
 1. brwsr blocks ads on them; Chrome ran without an ad blocker.
 2. In the round above, one site took 16 s in 0.15 (12.1 s for all 20); a second round of 0.15 against a 0.15 build drawing off screen gave 5.3 s and 5.1 s, which is in this row. Chrome's is from the round above. The CPU and power once loaded swung widely between rounds in every browser, and aren't listed.
 
-Not measured again: the latencies from Wayland traces, Speedometer and MotionMark. Embedded, Chromium commits its own frames, as Chrome does. The 30 fps mode still applies, so MotionMark's score is likely still held down by it.
+Not measured again: the latencies from Wayland traces. Embedded, Chromium commits its own frames, as Chrome does.
 
 ## 0.4.0: pages drawn off screen
 
