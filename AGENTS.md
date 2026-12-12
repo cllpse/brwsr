@@ -78,10 +78,10 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 
 ## Releasing
 
-1. Set `version` in `Cargo.toml`; `cargo build --release` updates `Cargo.lock`. Update the version in the README's install example.
+1. In `CHANGELOG.md`, turn *Unreleased* into the version and date, a short list of what changed for the user. Set `version` in `Cargo.toml`; `cargo build --release` updates `Cargo.lock`. Update the version in the README's install example.
 2. `./package.sh` builds `dist/brwsr-<version>-x86_64.tar.zst` and its `.sha256`: the browser and the CEF runtime, stripped of debug symbols, built in `target/package` with this machine's paths left out, plus the `.desktop` entry, icon (`assets/brwsr.svg`), license notices and `install.sh`.
 3. Check it installs: extract it and run `install.sh` (close brwsr first).
-4. Commit "Release <version>", tag `v<version>`, push both, then `gh release create v<version> dist/brwsr-<version>-x86_64.tar.zst dist/brwsr-<version>-x86_64.tar.zst.sha256 --title "brwsr <version>"`, with notes as earlier releases': What's new, Install or update, Known limits.
+4. Commit "Release <version>", tag `v<version>`, push both, then `gh release create v<version> dist/brwsr-<version>-x86_64.tar.zst dist/brwsr-<version>-x86_64.tar.zst.sha256 --title "brwsr <version>"`, with notes as earlier releases': What's new (the changelog's list, at more length where it helps), Install or update, Known limits.
 5. Update `packaging/aur`: set `pkgver` (and `pkgrel=1`) and `sha256sums` to the archive's `.sha256` in `PKGBUILD`, run `makepkg --printsrcinfo > .SRCINFO` there, check it builds with `makepkg` (in a copy, outside the tree), and commit both.
 
 ## Upgrading CEF
@@ -99,5 +99,6 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 ## Conventions
 
 - Comments and docs say why, in plain sentences. Where a number drove a choice, say what was measured and on what.
+- A change the user notices goes under *Unreleased* in `CHANGELOG.md`, in its commit.
 - One commit per change, on `main`. The title is short and imperative; the body says what changed and why, with measurements. Commit messages don't name design references.
 - The desktop's look is read, not copied: colors and font from the current Omarchy theme (`colors.toml`, `shell.toml`), rounding from Hyprland's settings, animation timings from the Hyprland config named in `src/motion.rs`.

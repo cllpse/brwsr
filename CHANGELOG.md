@@ -1,0 +1,157 @@
+# Changelog
+
+What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
+
+## Unreleased
+
+- **Restore last time's tabs.** After a restart, Ctrl+Shift+T reopens the tabs that were open when brwsr closed, once the tabs closed since the start are reopened, as in Chrome. They're saved as they change, so they also survive a crash.
+- **Continue where you left off**, a new setting (off by default): last time's tabs open as brwsr starts.
+- **A pacman package recipe**, `brwsr-bin`, in `packaging/aur`, to build with `makepkg -si`.
+
+## 0.16.4 (12 December 2026)
+
+- **Pages draw at the display's rate, as in Chrome.** The 30 fps mode for pages that change little is gone: small animations are smooth, and MotionMark scores 1615 where 0.16.3 scored 423 (Chrome 159: 1722).
+- New benchmarks against Chrome 159.
+
+## 0.16.3 (12 December 2026)
+
+- **Downloading from Google Photos no longer closes its tab.**
+- **New downloads show in blue**: the downloads button takes the accent color until you've seen the download on the downloads page.
+
+## 0.16.2 (12 December 2026)
+
+- **Clicking a download shows it in the file manager**, selected in its folder, rather than opening it.
+
+## 0.16.1 (12 December 2026)
+
+- **Reload without the cache** with Ctrl+Shift+R, Shift+F5 or Ctrl+F5.
+
+## 0.16.0 (12 December 2026)
+
+- **Proton Pass is off by default**, with a checkbox in Settings. Upgrading removes it until you check it.
+- **Pages' zoom is a setting**: 100% to 200%, 150% by default.
+- **Small instead of rising**: at the bottom, the toolbar can turn small rather than rise above a banner.
+- **A click on a tab stays a click**: dragging starts after 10 px, the desktop's drag distance, not 2 px.
+
+## 0.15.0 (11 December 2026)
+
+- **Pages draw straight into brwsr's window**, through a Wayland embedding added to CEF, rather than off screen and drawn again: scrolling now takes the same CPU and power as Chrome.
+- **Images and files copy and paste** between pages and other apps.
+- **Uploads and saving files work**, through the desktop's file chooser.
+- The floating toolbar moves out of a banner's way at once.
+- The mouse's back and forward buttons go one page, not two.
+- No more crash on quit.
+- Wayland only: the X11 backend is gone.
+
+## 0.14.0 (11 December 2026)
+
+- **H.264, AAC and HEVC play**, from CEF built with the proprietary codecs: Google Photos videos, Twitch and other MP4 video.
+- **Sign-in windows work**: a window a page opens is a tab that can report back to it and closes when done.
+- No more crash on pages that sign in with a Google account (FedCM is off).
+- **The display stays awake** while the tab in front plays a video.
+- Google answers in your desktop's language.
+- A redrawn icon.
+
+## 0.13.0 (10 December 2026)
+
+- **The toolbar can float on top of the page at the top too**, and pages make room for it.
+- **Simpler settings**: Display on top, Position, and always shown, hidden while reading or small until used.
+- On top at the bottom, the toolbar always keeps clear of what stays at the bottom of the page.
+- Lighter scripts for finding what's under the toolbar.
+
+## 0.12.2 (10 December 2026)
+
+- Small until used shrinks as soon as the pointer leaves, and no longer blinks over the active tab.
+- Out of the way keeps the toolbar further clear of what it rises above.
+
+## 0.12.1 (10 December 2026)
+
+- **The toolbar at the bottom animates** between its places and sizes, with the desktop's timings.
+
+## 0.12.0 (9 December 2026)
+
+- **Six ways for the toolbar at the bottom to keep out of the page's way**: over the page, below it, hidden while reading, told to pages, out of the way, or small until used.
+- The performance log records the toolbar's setting.
+
+## 0.11.1 (9 December 2026)
+
+- The bottom toolbar setting no longer warns of a performance cost, which 0.11.0 removed.
+
+## 0.11.0 (9 December 2026)
+
+- **Faster with the toolbar at the bottom**: it sits in a layer of its own above the page, so pages go straight to the screen.
+- In an unfocused window, the blurred desktop shows through pages, as through other windows.
+
+## 0.10.0 (9 December 2026)
+
+- **New tabs are marked with an asterisk** rather than an accent-colored title.
+- **A performance log**, with `BRWSR_PERF_LOG=1`, summarized by `bench/perf.py`.
+
+## 0.9.0 (9 December 2026)
+
+- **Copy and paste with other apps**, both ways.
+- **An edit menu in text fields**: Undo, Redo, Cut, Copy, Paste and Select All.
+- A slimmer floating toolbar.
+
+## 0.8.0 (8 December 2026)
+
+- **Pages follow dark mode** under a dark Omarchy theme, and switch along with it.
+- New icons; bookmarking is a star.
+- Tab hover shades come from the theme's colors.
+
+## 0.7.1 (8 December 2026)
+
+- Holding the right button on a tab closes the others after one second, not one and a half.
+
+## 0.7.0 (8 December 2026)
+
+- **Your most-visited sites** list in the Smart Search field before you type.
+- **Favicons in suggestions**, kept in your profile.
+- A click outside the field leaves it.
+- Cleaner suggestions and a lighter tab hover.
+
+## 0.6.0 (8 December 2026)
+
+- **The mouse's back and forward buttons** work anywhere in the window.
+- **Hold the right button on a tab** to close all the others.
+- Closing the tab in front brings the one to its left to the front.
+- Quieter marks on new tabs, and a lighter context menu.
+
+## 0.5.0 (8 December 2026)
+
+- **Tab gestures**: middle- or right-click closes, double-click duplicates.
+- **Tabs scroll** sideways when more than fit, and new tabs stand out.
+- Links opened from one page line up in the order you opened them.
+- **A floating toolbar at the bottom.**
+- **Can be the default browser**: links from other apps open as tabs.
+- Pages are told truthfully when they're hidden or focused.
+- Tab and Shift+Tab move between a page's fields.
+
+## 0.4.1 (7 December 2026)
+
+- The arrow cursor on tabs, rather than a hand.
+
+## 0.4.0 (7 December 2026)
+
+- **Downloads**, saved without asking, listed at `brwsr://downloads`.
+- **Settings** at `brwsr://settings`: the toolbar under the page, and which buttons show.
+- **A smoother toolbar while pages load**: Chromium runs on a thread of its own.
+- Snappier scrolling, tabs that switch at once, and page fullscreen.
+- Less power: pages draw at 30 fps while little of them changes.
+- A new icon.
+
+## 0.3.1 (6 December 2026)
+
+- Right-click a tab to duplicate it.
+
+## 0.3.0 (6 December 2026)
+
+- **cllpse-browser is now brwsr**: the app, its command, launcher entry, profile folder (`~/.local/share/brwsr`), pages (`brwsr://`) and environment variables (`BRWSR_*`).
+
+## 0.1.0 and 0.2.0, as cllpse-browser (6 December 2026)
+
+- **The first releases**: Chromium through CEF in a Rust (GPUI) window, on Wayland, styled from the Omarchy theme.
+- Tabs beside the Smart Search field, with history suggestions and inline completion.
+- History and bookmarks, Ctrl+D and Ctrl+Shift+T.
+- Ad and tracker blocking, and Proton Pass from the Chrome Web Store.
+- 0.2.0: Ctrl+clicked and middle-clicked links open in a tab directly after the current one, rather than in the current tab, and a new icon.

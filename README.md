@@ -155,6 +155,8 @@ The details, and why each part works the way it does: [docs/how-it-works.md](doc
 
 ## Working on it
 
+What went into each release: [CHANGELOG.md](CHANGELOG.md).
+
 `./run.sh` builds brwsr and runs it from the tree. [AGENTS.md](AGENTS.md) covers building, the code map, threads, environment switches, measuring and releasing.
 
 ## License
