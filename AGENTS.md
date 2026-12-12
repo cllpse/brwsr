@@ -41,6 +41,7 @@ How to work on brwsr: building, where things are, measuring and releasing. `READ
 | `src/audio.rs` | Which tabs are audible, through a script in each frame. |
 | `src/video.rs` | Which tabs play a video that keeps the display awake, through a script in each frame, for the window's idle inhibitor. |
 | `src/perf.rs` | The performance log (`BRWSR_PERF_LOG`): frames drawn, input, GPUI's thread, and each kind of process's CPU, GPU and memory, sampled on a thread of its own. |
+| `patches/gpui-pre` | GPUI's core, patched to start a drag at the desktop's drag distance (10 px, Qt's) rather than 2 px, so a click on a tab that moves a little stays a click. Its examples, tests and benches are left out. `patches/gpui-pre.diff` is the change. |
 | `patches/gpui-pre-linux` | GPUI's Linux platform, patched to use the data-control protocol for the clipboard, so Chromium's `wl_data_device` is the window's only one (see the Clipboard part of `docs/how-it-works.md`). `patches/gpui-pre-linux.diff` is the change. |
 | `patches/gpui-pre-wgpu` | GPUI's Linux renderer, patched to copy part of each frame out (for the overlays); also to draw external textures and report when something covers them, which only the off-screen path used. `patches/gpui-pre-wgpu.diff` is the change, to reapply on a new version. |
 | `cef.sh` | CEF with the proprietary codecs and the Wayland embedding, from cllpse/brwsr-cef's releases, into `.cef/`. |

@@ -1,0 +1,16 @@
+--- gpui-pre-0.3.15/src/elements/div.rs	2006-07-24 03:21:28.000000000 +0200
++++ patches/gpui-pre/src/elements/div.rs	2026-12-12 09:43:59.170668295 +0100
+@@ -49,7 +49,12 @@
+ #[cfg(not(feature = "stacker"))]
+ type StackSafe<T> = T;
+ 
+-const DRAG_THRESHOLD: f64 = 2.;
++/// How far the pointer moves, pressed, before it drags rather than clicks:
++/// Qt's start drag distance, which Omarchy's own apps (its window switcher)
++/// go by. Qt reads it from the desktop's platform theme, and qtengine, which
++/// Omarchy uses, sets none, so it's Qt's default, 10. At 2, a click on a tab
++/// that moved the pointer a little started dragging the tab instead.
++const DRAG_THRESHOLD: f64 = 10.;
+ const DEFAULT_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
+ const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
+ 

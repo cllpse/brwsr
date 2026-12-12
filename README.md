@@ -97,7 +97,7 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 | F11 | Fullscreen |
 | Esc | Leave a page's fullscreen |
 
-- **Tabs**: middle-click or right-click to close, double-click to duplicate, drag to reorder. Right-click a tab's close button, or hold the right button on a tab for a second, to close all the others. Past what fits, tabs scroll sideways with the wheel.
+- **Tabs**: middle-click or right-click to close, double-click to duplicate, drag to reorder (a drag starts once the pointer has moved 10 px, the desktop's drag distance, so a click that moves a little is still a click). Right-click a tab's close button, or hold the right button on a tab for a second, to close all the others. Past what fits, tabs scroll sideways with the wheel.
 - **Links**: Ctrl+click, middle-click or right-click opens a background tab after the current one; Ctrl+Shift+click opens it in front.
 - **Right-click** a text field for Undo, Redo, Cut, Copy, Paste and Select All; right-click selected text to copy it or search Google for it.
 - **Marks**: an asterisk on a tab you haven't looked at yet, a speaker on one playing sound.

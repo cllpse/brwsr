@@ -57,6 +57,12 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # other apps copied, nor files dropped on them. This copy uses data-control
 # where the compositor has it, which leaves the wl_data_device to Chromium;
 # patches/gpui-pre-linux.diff shows the change.
+#
+# GPUI starts a drag once the pointer has moved 2 px, so a click that moved
+# a little dragged a tab instead. This copy waits for the desktop's drag
+# distance, as Qt's apps do; patches/gpui-pre.diff shows the change. Its
+# examples, tests and benches are left out.
 [patch.crates-io]
+gpui-pre = { path = "patches/gpui-pre" }
 gpui-pre-wgpu = { path = "patches/gpui-pre-wgpu" }
 gpui-pre-linux = { path = "patches/gpui-pre-linux" }
