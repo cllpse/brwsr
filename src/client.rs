@@ -217,6 +217,9 @@ pub struct Shared {
     /// loads, so an app that changes its address that way (Google Photos)
     /// seemed to have none, and its tab closed on its next download.
     pub loaded: AtomicBool,
+    /// Chromium has put a frame of the page on screen, which `State::drawn`
+    /// then learns of, once.
+    pub drawn: AtomicBool,
 }
 
 /// What a right-click in the page was on, for the view's own menu.
@@ -246,6 +249,11 @@ pub struct State {
     pub view_size: (i32, i32),
     /// Window position of the view's top-left corner, for the context menu.
     pub origin: (f32, f32),
+
+    /// Chromium has put a frame of the page on screen. Until then, nothing
+    /// is under the page's subsurface but the window, which is transparent
+    /// there, so the view shows white, as a page does before it paints.
+    pub drawn: bool,
 
     pub url: String,
     pub title: String,
@@ -995,6 +1003,9 @@ mod client_impl {
                     return 0;
                 };
                 crate::perf::painted(self.handlers.id, share);
+                if !self.handlers.shared.drawn.swap(true, Ordering::Relaxed) {
+                    self.handlers.update(|state| state.drawn = true);
+                }
                 1
             }
         }
