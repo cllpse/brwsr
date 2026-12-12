@@ -102,7 +102,7 @@ Then include that file in pacman's configuration and install:
 
 ```sh
 sudo sed -i '0,/^\[omarchy\]/s||Include = /etc/pacman.d/custom-repos.conf\n\n[omarchy]|' /etc/pacman.conf
-sudo pacman -Sy brwsr-bin
+sudo pacman -Syu brwsr-bin
 ```
 
 `omarchy refresh pacman` writes `/etc/pacman.conf` anew; Omarchy's hook for custom repositories adds the line back: `cp ~/.config/omarchy/hooks/pre-refresh-pacman.d/add-custom-repo.sample ~/.config/omarchy/hooks/pre-refresh-pacman.d/add-custom-repo`.
