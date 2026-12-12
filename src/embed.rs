@@ -7,7 +7,8 @@
 //! cllpse/brwsr-cef's `wayland-embed` branch builds and cef.sh fetches.
 //! Without that CEF, browsers fail to open.
 //!
-//! Measured at 4K/165 Hz against the off-screen path (docs/benchmarks.md):
+//! Measured at 4K/165 Hz against the off-screen path (docs/benchmarks.md as
+//! of v0.16.9, its 0.15 table):
 //! scrolling took 14.2 W instead of 18.9 W, the GPU 32% busy instead of
 //! 53%, and Chrome's 6.2 ms frame times instead of 6.9 ms; WebGL 25 W
 //! instead of 40 W.

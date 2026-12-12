@@ -21,6 +21,6 @@ The `old.*` files aren't modules (`main.rs` doesn't name them), so they're never
 | `old.perf.rs` | The performance log's frame figures: frames taken, imported, committed and shown, dropped, scanned out, scrolling smoothness, and latencies from paint and from input to the screen. Embedded, Chromium commits frames itself, and brwsr doesn't see when they're shown. |
 | `old.frame_rate.rs` | `share`, a frame's damage as a share of the page; embedded, CEF's patch reports the share. |
 
-Elsewhere: `docs/old.how-it-works.md` describes the off-screen path, `bench/old.suite.py` has the `brwsr-offscreen` config that measured it against embedding, and `bench/old.perf.py` summarizes performance logs from before 0.15. The figures that decided the change are in `docs/benchmarks.md`.
+Elsewhere: `docs/old.how-it-works.md` describes the off-screen path, `bench/old.suite.py` has the `brwsr-offscreen` config that measured it against embedding, and `bench/old.perf.py` summarizes performance logs from before 0.15. The figures that decided the change are in `docs/benchmarks.md` as of v0.16.9 (its 0.15 and 0.4.0 tables).
 
 Still in the live tree, and used only by the old path: GPUI's patched renderer (`patches/gpui-pre-wgpu`) draws external textures and reports when something covers them. The overlays use only its frame copy.

@@ -129,7 +129,7 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 
 ## Performance
 
-Against Google Chrome, which renders with the same Blink and V8, so the differences are mostly everything around them: Chrome 159 here, a version ahead of brwsr's Chromium 158. Measured on 12 December 2026 with brwsr's build after 0.16.3, on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; one round of `bench/suite.py`, three for Speedometer. Lower is better, except frame rates and scores. The last column compares brwsr with Chrome: a green ↑ where brwsr does better, by how much, a red ↓ where it does worse, and a gray none where the two are within 5% of each other.
+Against Google Chrome, which renders with the same Blink and V8, so the differences are mostly everything around them: Chrome 159 here, a version ahead of brwsr's Chromium 158. Measured on 12 December 2026, on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; one round of `bench/suite.py`, three for Speedometer. Lower is better, except frame rates and scores. The last column compares brwsr with Chrome: a green ↑ where brwsr does better, by how much, a red ↓ where it does worse, and a gray none where the two are within 5% of each other.
 
 | | brwsr | Chrome | Difference |
 |---|---|---|---|
@@ -149,7 +149,7 @@ Against Google Chrome, which renders with the same Blink and V8, so the differen
 
 <sub><sup><b>2</b></sup> The median of three runs; each run's own margin is about ±6. brwsr's ad blocking and page scripts don't affect it: it scores the same without them.</sub>
 
-All the measurements, these and the earlier ones, what each one means, and how to run them: [docs/benchmarks.md](docs/benchmarks.md).
+All the measurements, what each one means, and how they're taken: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## How it works
 
