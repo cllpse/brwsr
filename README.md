@@ -2,7 +2,7 @@
   <img src="assets/brwsr.svg" width="256" height="256" alt="brwsr">
 </p>
 
-<img width="1920" height="1280" alt="preview" src="https://github.com/user-attachments/assets/3d2584dd-87d1-49e9-97b0-92c378c6f17b" />
+<img width="1920" height="1280" alt="preview" src="assets/preview.png" />
 
 <h1 align="center">brwsr</h1>
 
