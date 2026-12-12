@@ -205,7 +205,8 @@ fn send(id: usize, change: impl FnOnce(&mut State) + Send + 'static) {
 }
 
 /// What CEF's thread and GPUI's share directly: whether the page may have
-/// focus, and its frame rate.
+/// focus, and its frame rate. Also, for CEF's handlers alone, whether a page
+/// has loaded.
 #[derive(Default)]
 pub struct Shared {
     /// The view has GPUI's focus in the active window (see `FocusHandlerImpl`).
@@ -213,6 +214,13 @@ pub struct Shared {
     /// The page's frame rate (see embed.rs), paced on CEF's UI thread as its
     /// frames come.
     pub pacing: Mutex<crate::embed::Pacing>,
+    /// A page has started loading in the main frame (`on_load_start`), so
+    /// the tab isn't one opened just for a download. CEF's own
+    /// `has_document` won't do: it turns false at every navigation the main
+    /// frame commits, `history.pushState` among them, until a new document
+    /// loads, so an app that changes its address that way (Google Photos)
+    /// seemed to have none, and its tab closed on its next download.
+    pub loaded: AtomicBool,
 }
 
 /// What a right-click in the page was on, for the view's own menu.
@@ -527,6 +535,9 @@ wrap_load_handler! {
                 crate::video::on_load_start(frame);
                 let id = CefString::from(&frame.identifier()).to_string();
                 let main = frame.is_main() != 0;
+                if main {
+                    self.handlers.shared.loaded.store(true, Ordering::Relaxed);
+                }
                 let dodge = DODGE.lock().ok().and_then(|dodge| *dodge);
                 if main && dodge.is_some() {
                     run_dodge_script(frame, dodge);
@@ -770,7 +781,9 @@ wrap_download_handler! {
             let path = crate::downloads::lock().start(item.id(), browser_id, &url, &name);
             // Saved there without asking.
             callback.cont(Some(&path.to_string_lossy().as_ref().into()), 0);
-            if browser.is_some_and(|browser| browser.has_document() == 0) {
+            // A tab opened for what turned out to be a download shows
+            // nothing, and closes, as in Chrome.
+            if browser.is_some() && !self.handlers.shared.loaded.load(Ordering::Relaxed) {
                 self.handlers.send(|state| state.close_request = true);
             }
             1
