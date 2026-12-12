@@ -67,6 +67,8 @@ pub struct Look {
     pub disabled: Hsla,
     /// The smart search field's ring, a bookmarked page, a hovered close.
     pub accent: Hsla,
+    /// The speaker on a tab playing sound: the theme's orange.
+    pub sound: Hsla,
     pub font_family: SharedString,
     pub font_size: Pixels,
 }
@@ -192,6 +194,7 @@ impl Omarchy {
             text_strong: color("bright_foreground", kit.foreground),
             disabled,
             accent: color("accent", kit.ring),
+            sound: color("orange", color("accent", kit.ring)),
             font_family: self
                 .font_family
                 .clone()

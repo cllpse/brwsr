@@ -2,6 +2,10 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
+## Unreleased
+
+- The speaker on a tab playing sound is in the theme's orange (the accent where a theme has none).
+
 ## 0.16.6 (12 December 2026)
 
 - **No more see-through flash on a new page.** Until Chromium draws a page's first frame, its area is white, as in Chrome, rather than showing the desktop through the window.

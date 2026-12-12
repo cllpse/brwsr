@@ -2491,8 +2491,12 @@ impl Browser {
         let narrow = width < tab_widths::TITLED_MIN;
         let tab_group = SharedString::from(format!("tab-{ix}"));
         let title_color = TitleColor::hovered(text, tab_group.clone(), strong);
-        // The marks stand out in the accent, until the tab is hovered.
-        let mark_color = TitleColor::hovered(accent, tab_group.clone(), strong);
+        // The marks stand out in colors of their own, until the tab is
+        // hovered.
+        let mark_color = MarkColors {
+            fresh: TitleColor::hovered(accent, tab_group.clone(), strong),
+            sound: TitleColor::hovered(look.sound, tab_group.clone(), strong),
+        };
         let base = div()
             .id(("tab", ix))
             .group(tab_group)
@@ -2665,7 +2669,7 @@ impl TabIcon {
     }
 
     /// The icon in the title's color, and after it `marks` in theirs.
-    fn render_with_marks(&self, marks: &[Icon], color: &TitleColor, mark_color: &TitleColor) -> Div {
+    fn render_with_marks(&self, marks: &[Icon], color: &TitleColor, mark_color: &MarkColors) -> Div {
         icon_row()
             .child(self.render(color))
             .children(marks.iter().map(|&mark| mark_icon(mark, mark_color)))
@@ -2709,18 +2713,39 @@ const MARK_GAP: f32 = 4.;
 
 /// A mark on an inactive tab (see `Browser::tab_marks`), in a slot like the
 /// icon's.
-fn mark_icon(mark: Icon, color: &TitleColor) -> Div {
+fn mark_icon(mark: Icon, colors: &MarkColors) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(px(toolbar::TAB_ICON))
-        .child(color.paint(icon(mark, toolbar::TAB_ICON)))
+        .child(colors.of(mark).paint(icon(mark, toolbar::TAB_ICON)))
+}
+
+/// The marks' colors: the unseen tab's asterisk in the accent, the speaker
+/// in the theme's orange (`Look::sound`).
+struct MarkColors {
+    fresh: TitleColor,
+    sound: TitleColor,
+}
+
+impl MarkColors {
+    /// One color for every mark.
+    fn same(color: TitleColor) -> Self {
+        Self { fresh: color.clone(), sound: color }
+    }
+
+    fn of(&self, mark: Icon) -> &TitleColor {
+        match mark {
+            Icon::Sound => &self.sound,
+            _ => &self.fresh,
+        }
+    }
 }
 
 /// `marks` in a row, spaced as beside a tab's icon.
-fn mark_row(marks: &[Icon], color: &TitleColor) -> Div {
+fn mark_row(marks: &[Icon], color: &MarkColors) -> Div {
     icon_row().children(marks.iter().map(|&mark| mark_icon(mark, color)))
 }
 
@@ -2774,7 +2799,7 @@ impl Render for DraggedTab {
                 .child({
                     // Held, it's hovered.
                     let color = TitleColor::plain(look.text_strong);
-                    self.icon.render_with_marks(&self.marks, &color, &color)
+                    self.icon.render_with_marks(&self.marks, &color, &MarkColors::same(color.clone()))
                 })
                 .child(div().min_w_0().truncate().child(self.title.clone())),
         )
