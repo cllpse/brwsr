@@ -8,7 +8,8 @@
 //! `$XDG_RUNTIME_DIR`, which is in memory too and the user's alone, and the
 //! root is deleted as it quits, or at the next incognito start after a crash.
 //! A later incognito launch hands its URLs to the running one, as an ordinary
-//! launch does to an ordinary brwsr, so incognito windows share one session.
+//! launch does to an ordinary brwsr, so incognito windows share one session:
+//! those of one profile, as each profile has a root of its own.
 //!
 //! Nothing it browses is saved: no history, session, favicons, downloads
 //! list or performance log, and Proton Pass isn't loaded, as Chrome runs no
@@ -32,13 +33,41 @@ pub fn on() -> bool {
 }
 
 /// Where Chromium keeps what it must write even for a profile in memory
-/// (its root: the process lock, `Local State`, components).
+/// (its root: the process lock, `Local State`, components). Each profile has
+/// its own, so a dev build's or a test's incognito brwsr, on a profile of its
+/// own (`XDG_DATA_HOME`), doesn't hand its URLs to the user's: the usual
+/// profile's is `brwsr-incognito`, another's is named after its path.
 pub fn root() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(std::env::temp_dir)
-        .join(format!("{}-incognito", crate::APP_ID))
+        .unwrap_or_else(std::env::temp_dir);
+    runtime.join(root_name(&crate::cef_app::data_dir(), &usual_data_dir()))
+}
+
+/// The usual profile's path: `~/.local/share/brwsr`.
+fn usual_data_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".local/share").join(crate::APP_ID))
+        .unwrap_or_default()
+}
+
+/// The root's name for the profile at `data`: `brwsr-incognito` for the
+/// usual one, else with the path's FNV-1a hash, which is the same in every
+/// build (std's hasher may change with Rust).
+fn root_name(data: &Path, usual: &Path) -> String {
+    let base = format!("{}-incognito", crate::APP_ID);
+    if data == usual {
+        return base;
+    }
+    let hash = data
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{base}-{:08x}", hash as u32)
 }
 
 /// Readies the root before CEF starts: what a crashed incognito brwsr left
@@ -109,5 +138,20 @@ pub fn open_window() {
             std::thread::spawn(move || child.wait());
         }
         Err(error) => eprintln!("brwsr: can't open an incognito window: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_root_per_profile() {
+        let usual = Path::new("/home/a/.local/share/brwsr");
+        assert_eq!(root_name(usual, usual), "brwsr-incognito");
+        let dev = root_name(Path::new("/tmp/dev/brwsr"), usual);
+        assert!(dev.starts_with("brwsr-incognito-") && dev.len() == "brwsr-incognito-".len() + 8);
+        assert_eq!(dev, root_name(Path::new("/tmp/dev/brwsr"), usual));
+        assert_ne!(dev, root_name(Path::new("/tmp/test/brwsr"), usual));
     }
 }
