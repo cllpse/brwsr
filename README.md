@@ -2,7 +2,7 @@
   <img src="assets/brwsr.svg" width="256" height="256" alt="brwsr">
 </p>
 
-<img width="1920" height="1280" alt="preview" src="assets/preview.png" />
+<img width="1774" height="1049" alt="preview" src="assets/preview.png" />
 
 <h1 align="center">brwsr</h1>
 
