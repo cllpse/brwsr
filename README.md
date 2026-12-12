@@ -4,11 +4,11 @@
   <img src="assets/brwsr.svg" width="128" height="128" alt="brwsr">
 </p>
 
-<h1 align="center">brwsr</h1>
-
 <p align="center">
   A web browser for <a href="https://omarchy.org">Omarchy</a>: Chrome's engine in a native Wayland window, with a toolbar that takes its look from your theme.
 </p>
+
+<h1 align="center">brwsr</h1>
 
 <p align="center">
   <a href="#install">Install</a>&nbsp; <a href="#features">Features</a>&nbsp; <a href="#privacy">Privacy</a>&nbsp; <a href="#settings">Settings</a>&nbsp; <a href="#performance">Performance</a>&nbsp; <a href="docs/how-it-works.md">How it works</a>
