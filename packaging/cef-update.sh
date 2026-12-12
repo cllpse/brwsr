@@ -97,18 +97,23 @@ if [[ $major != "$old_major" ]]; then
   sed -i "s/Chromium $old_major through/Chromium $major through/; s/as Chrome $old_major, so/as Chrome $major, so/; s/web platform of Chrome $old_major,/web platform of Chrome $major,/" README.md
 fi
 
-./cef.sh
-cargo build --release --locked
-# The bundle the tests find libcef.so in, as run.sh leaves it.
-cef_dir=$(dirname "$(find -L .cef -name libcef.so | head -1)")
-mkdir -p target/bundle-release
-for f in "$cef_dir"/*; do
-  case "$(basename "$f")" in include | cmake | libcef_dll | tests | CMakeLists.txt | *.txt | *.md | *.html | archive.json) continue ;; esac
-  ln -sfn "$(realpath "$f")" "target/bundle-release/$(basename "$f")"
-done
-cp target/release/brwsr target/bundle-release/brwsr
-LD_LIBRARY_PATH=target/bundle-release cargo test --release --locked
-cargo clippy --release --all-targets --locked -- -D warnings
+# A release build, the tests and clippy, on the tree as it is.
+check() {
+  ./cef.sh
+  cargo build --release # also moves Cargo.lock to a new version
+  # The bundle the tests find libcef.so in, as run.sh leaves it.
+  cef_dir=$(dirname "$(find -L .cef -name libcef.so | head -1)")
+  mkdir -p target/bundle-release
+  for f in "$cef_dir"/*; do
+    case "$(basename "$f")" in include | cmake | libcef_dll | tests | CMakeLists.txt | *.txt | *.md | *.html | archive.json) continue ;; esac
+    ln -sfn "$(realpath "$f")" "target/bundle-release/$(basename "$f")"
+  done
+  cp target/release/brwsr target/bundle-release/brwsr
+  LD_LIBRARY_PATH=target/bundle-release cargo test --release --locked
+  cargo clippy --release --all-targets --locked -- -D warnings
+}
+start=$(git rev-parse HEAD)
+check
 
 git add cef.sh Cargo.toml Cargo.lock README.md
 if [[ -z "${DRY_RUN:-}" ]]; then
@@ -138,21 +143,26 @@ fi
 mv CHANGELOG.md.new CHANGELOG.md
 sed -i "0,/^version = \"$old\"/s//version = \"$new\"/" Cargo.toml
 sed -i "s/brwsr-$old-x86_64/brwsr-$new-x86_64/g" README.md
-cargo build --release # also moves Cargo.lock to the new version
-./package.sh
 archive=dist/brwsr-$new-x86_64.tar.zst
-(cd dist && sha256sum -c --quiet "brwsr-$new-x86_64.tar.zst.sha256")
-package_sha=$(cut -d' ' -f1 "$archive.sha256")
 
-# The AUR recipe, and what makepkg --printsrcinfo would make of it.
-sed -i "s/^pkgver=.*/pkgver=$new/; s/^pkgrel=.*/pkgrel=1/; s/^sha256sums=.*/sha256sums=('$package_sha')/" packaging/aur/PKGBUILD
-sed -i "s/^\tpkgver = .*/\tpkgver = $new/; s/^\tpkgrel = .*/\tpkgrel = 1/; s/^\tsha256sums = .*/\tsha256sums = $package_sha/; s#/download/v$old/brwsr-$old-x86_64#/download/v$new/brwsr-$new-x86_64#" packaging/aur/.SRCINFO
-grep -q "pkgver = $new" packaging/aur/.SRCINFO && grep -q "v$new/brwsr-$new" packaging/aur/.SRCINFO ||
-  fail "packaging/aur/.SRCINFO didn't take version $new."
+# The package, and the AUR recipe for it, with what makepkg --printsrcinfo
+# would make of it.
+package() {
+  cargo build --release # also moves Cargo.lock to the new version
+  ./package.sh
+  (cd dist && sha256sum -c --quiet "brwsr-$new-x86_64.tar.zst.sha256")
+  package_sha=$(cut -d' ' -f1 "$archive.sha256")
+  sed -i "s/^pkgver=.*/pkgver=$new/; s/^pkgrel=.*/pkgrel=1/; s/^sha256sums=.*/sha256sums=('$package_sha')/" packaging/aur/PKGBUILD
+  sed -i "s/^\tpkgver = .*/\tpkgver = $new/; s/^\tpkgrel = .*/\tpkgrel = 1/; s/^\tsha256sums = .*/\tsha256sums = $package_sha/; s#/download/v$old/brwsr-$old-x86_64#/download/v$new/brwsr-$new-x86_64#" packaging/aur/.SRCINFO
+  grep -q "pkgver = $new" packaging/aur/.SRCINFO && grep -q "v$new/brwsr-$new" packaging/aur/.SRCINFO ||
+    fail "packaging/aur/.SRCINFO didn't take version $new."
+}
+package
 
 # The notes: the changelog's list, then as earlier releases'.
 notes=$(mktemp)
 anchor=$(echo "$new ($date)" | tr '[:upper:]' '[:lower:]' | tr -d '.()' | tr ' ' '-')
+write_notes() {
 {
   echo "## What's new"
   echo
@@ -173,6 +183,8 @@ anchor=$(echo "$new ($date)" | tr '[:upper:]' '[:lower:]' | tr -d '.()' | tr ' '
     awk '/^## Known limits/ { on = 1 } on && /^Every release in short/ { exit } on { print }'
   echo "Every release in short: [CHANGELOG.md](https://github.com/cllpse/brwsr/blob/main/CHANGELOG.md#$anchor)."
 } >"$notes"
+}
+write_notes
 echo "--- Release notes ---"
 cat "$notes"
 
@@ -182,7 +194,27 @@ if [[ -n "${DRY_RUN:-}" ]]; then
 fi
 git add CHANGELOG.md Cargo.toml Cargo.lock README.md packaging/aur
 git commit -q -m "Release $new"
-git push origin HEAD:main
+
+# Pushes to main while this ran (the build takes about 20 minutes) would
+# make the push fail. The two commits then go on top of the new main, which
+# is built, tested and packaged again, so the release is what its tag holds.
+# Commits that clash with them (a version or changelog change of their own)
+# stop it, and the run fails.
+for attempt in 1 2 3 4; do
+  git fetch -q origin main
+  if [[ "$(git rev-parse origin/main)" == "$start" ]] && git push origin HEAD:main; then
+    break
+  fi
+  ((attempt < 4)) || fail "main kept moving; brwsr $new wasn't pushed or released."
+  summary "main moved while this ran; putting the CEF update and brwsr $new on top of it."
+  git rebase origin/main || { git rebase --abort; fail "The CEF update and brwsr $new don't apply on top of main as it is now."; }
+  start=$(git rev-parse origin/main)
+  check
+  package
+  write_notes
+  git add Cargo.lock packaging/aur
+  git diff --cached --quiet || git commit -q --amend --no-edit
+done
 gh release create "v$new" "$archive" "$archive.sha256" --target "$(git rev-parse HEAD)" \
   --title "brwsr $new" --notes-file "$notes"
 summary "Released brwsr $new on CEF $version."
