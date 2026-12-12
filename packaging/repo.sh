@@ -43,7 +43,7 @@ SigLevel = Optional TrustAll
 Server = https://github.com/$repo/releases/download/$tag
 \`\`\`
 
-Then \`sudo pacman -Sy brwsr-bin\`; updates come with the rest of the system."
+Then \`sudo pacman -Syu brwsr-bin\`; updates come with the rest of the system."
 fi
 gh release upload "$tag" -R "$repo" --clobber \
   "$work/$package" "$work/brwsr.db" "$work/brwsr.files" "$work/brwsr.db.tar.gz" "$work/brwsr.files.tar.gz"
