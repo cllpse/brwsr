@@ -1,6 +1,6 @@
 pkgbase = brwsr-bin
 	pkgdesc = A fast Wayland web browser for Omarchy and Hyprland: Chromium through CEF, with a Rust (GPUI) window
-	pkgver = 0.16.4
+	pkgver = 0.16.5
 	pkgrel = 1
 	url = https://github.com/cllpse/brwsr
 	arch = x86_64
@@ -34,7 +34,7 @@ pkgbase = brwsr-bin
 	conflicts = brwsr
 	options = !strip
 	options = !debug
-	source = https://github.com/cllpse/brwsr/releases/download/v0.16.4/brwsr-0.16.4-x86_64.tar.zst
-	sha256sums = bf3c8584ec959974053ae72308676cb4cec309e4ccce7f81e83629791bea8f9b
+	source = https://github.com/cllpse/brwsr/releases/download/v0.16.5/brwsr-0.16.5-x86_64.tar.zst
+	sha256sums = f1133667b1cbf6bf6f6554e4ec1aac611b4ae08497472217b1c8f2e7bcf910c9
 
 pkgname = brwsr-bin

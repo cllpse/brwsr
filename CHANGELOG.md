@@ -2,7 +2,7 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
-## Unreleased
+## 0.16.5 (12 December 2026)
 
 - **Restore last time's tabs.** After a restart, Ctrl+Shift+T reopens the tabs that were open when brwsr closed, once the tabs closed since the start are reopened, as in Chrome. They're saved as they change, so they also survive a crash.
 - **Continue where you left off**, a new setting (off by default): last time's tabs open as brwsr starts.
