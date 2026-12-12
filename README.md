@@ -117,15 +117,15 @@ Against Google Chrome on the same Chromium version, so Blink and V8 are the same
 | | brwsr | Chrome | Difference |
 |---|---|---|---|
 | Startup: launch to window | 0.28 s | 0.28 s | none |
-| Startup: memory, one page open | **182 MB** | 213 MB | ↑ 15% |
+| Startup: memory, one page open | 182 MB | 213 MB | ↑ 15% |
 | Scrolling: frame rate | 165 fps | 165 fps | none |
 | Scrolling: frame time, 95th percentile | 6.2 ms | 6.2 ms | none |
 | Scrolling: CPU, power | 17%, 14.2 W | 17%, 14.3 W | none, none |
-| WebGL: frame rate, power | 165 fps, 25.3 W | 160 fps, **23.6 W** | none, ↓ 7% |
-| 4K video at 60 fps: frames dropped, power | 0, **11.7 W** | 0, 12.3 W | none, none |
-| 40 tabs at rest: CPU | **3.0%** | 9.3% | ↑ 68% |
-| 20 popular sites loaded: memory (1) | **2.74 GB** | 2.82 GB | none |
-| Speedometer 3.1 (2) | 23.3 ± 6.3 | **29.9 ± 7.6** | ↓ 22% |
+| WebGL: frame rate, power | 165 fps, 25.3 W | 160 fps, 23.6 W | none, ↓ 7% |
+| 4K video at 60 fps: frames dropped, power | 0, 11.7 W | 0, 12.3 W | none, none |
+| 40 tabs at rest: CPU | 3.0% | 9.3% | ↑ 68% |
+| 20 popular sites loaded: memory (1) | 2.74 GB | 2.82 GB | none |
+| Speedometer 3.1 (2) | 23.3 ± 6.3 | 29.9 ± 7.6 | ↓ 22% |
 
 1. brwsr blocks ads on them; Chrome ran without an ad blocker.
 2. Measured with brwsr 0.4.0, which drew pages off screen; not measured again since.
