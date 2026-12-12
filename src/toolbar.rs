@@ -234,7 +234,13 @@ fn elevation(key: (f32, f32), ambient: (f32, f32, f32), strength: f32) -> Vec<Bo
 /// toolbar itself, not in a filled pill, a hovered button takes the pill
 /// color: a step down from the hover color the tabs take on their pill.
 pub fn icon_button(id: &'static str, glyph: Icon, enabled: bool, look: &Look) -> Stateful<Div> {
-    let (hover, strong) = (look.pill, look.text_strong);
+    tinted_icon_button(id, glyph, enabled, None, look)
+}
+
+/// An icon button whose icon is `tint` rather than the text's color, hovered
+/// too: the downloads button with a download not yet seen.
+pub fn tinted_icon_button(id: &'static str, glyph: Icon, enabled: bool, tint: Option<Hsla>, look: &Look) -> Stateful<Div> {
+    let (hover, strong) = (look.pill, tint.unwrap_or(look.text_strong));
     div()
         .id(id)
         .group(id)
@@ -249,7 +255,7 @@ pub fn icon_button(id: &'static str, glyph: Icon, enabled: bool, look: &Look) ->
         })
         .child(
             icon(glyph, BUTTON_ICON)
-                .text_color(if enabled { look.text } else { look.disabled })
+                .text_color(if !enabled { look.disabled } else { tint.unwrap_or(look.text) })
                 .when(enabled, |this| {
                     this.group_hover(id, move |style| style.text_color(strong))
                 }),

@@ -25,7 +25,7 @@
 - **Your desktop's look.** Colors and font come from the Omarchy theme, animations take Hyprland's timings, and pages that have a dark look use it under a dark theme. All three follow a theme change at once.
 - **Ad and tracker blocking**, built in: uBlock Origin's default lists, through Brave's adblock-rust.
 - **Proton Pass**, for password autofill, off until you turn it on in Settings: then installed from the Chrome Web Store and kept up to date. Sign in from its icon in a login field.
-- **History, bookmarks and downloads**, at `brwsr://history`, `brwsr://bookmarks` and `brwsr://downloads`. Downloads save to `~/Downloads` without asking; clicking one shows it in the file manager.
+- **History, bookmarks and downloads**, at `brwsr://history`, `brwsr://bookmarks` and `brwsr://downloads`. Downloads save to `~/Downloads` without asking; clicking one shows it in the file manager. The toolbar's downloads button turns blue for a download you haven't seen on that page yet.
 - **Keeps the display awake** while the tab in front plays a video, and only then.
 
 ### What you get from Chromium

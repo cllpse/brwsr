@@ -52,6 +52,15 @@ pub struct Download {
     /// while that browser is open.
     #[serde(skip)]
     browser: Option<i32>,
+    /// Whether the downloads page has shown it since it started. Until it
+    /// has, the toolbar's downloads button is in the accent color. Those
+    /// saved before this was kept count as seen.
+    #[serde(default = "seen_before", skip_serializing_if = "Clone::clone")]
+    seen: bool,
+}
+
+fn seen_before() -> bool {
+    true
 }
 
 impl Download {
@@ -100,6 +109,19 @@ impl Downloads {
         self.list.is_empty()
     }
 
+    /// Whether a download hasn't been on the downloads page yet.
+    pub fn unseen(&self) -> bool {
+        self.list.iter().any(|download| !download.seen)
+    }
+
+    /// The downloads page shows them all.
+    pub fn mark_seen(&mut self) {
+        if self.unseen() {
+            self.list.iter_mut().for_each(|download| download.seen = true);
+            self.changed();
+        }
+    }
+
     pub fn get(&self, id: u64) -> Option<&Download> {
         self.list.iter().find(|download| download.id == id)
     }
@@ -134,6 +156,7 @@ impl Downloads {
             ended: None,
             cef_id: Some(cef_id),
             browser,
+            seen: false,
         });
         self.changed();
         path
@@ -423,6 +446,7 @@ mod tests {
                 ended: None,
                 cef_id: (status == Status::Going).then_some(id as u32),
                 browser: Some(7),
+                seen: true,
             })
         };
         push(&mut downloads, 1, Status::Done);
@@ -436,5 +460,28 @@ mod tests {
         assert_eq!(downloads.list.len(), 2);
         downloads.clear();
         assert!(downloads.is_empty());
+    }
+
+    #[test]
+    fn is_unseen_until_the_page_shows_it() {
+        let mut downloads = Downloads::in_memory();
+        let dir = std::env::temp_dir().join(format!("brwsr-seen-{}", std::process::id()));
+        // Saved before brwsr kept whether they were seen: seen.
+        let saved: Vec<Download> = serde_json::from_str(
+            r#"[{"id":1,"url":"u","path":"/d/a","total":null,"received":0,"status":"done","started":0}]"#,
+        )
+        .unwrap();
+        downloads.list = saved;
+        assert!(!downloads.unseen());
+        let _ = std::fs::create_dir_all(&dir);
+        downloads.list.push(Download { seen: false, path: dir.join("b"), id: 2, ..downloads.list[0].clone() });
+        assert!(downloads.unseen());
+        // Kept across starts while unseen, and left out once seen.
+        let json = serde_json::to_string(&downloads.list).unwrap();
+        assert!(json.contains(r#""seen":false"#), "{json}");
+        downloads.mark_seen();
+        assert!(!downloads.unseen());
+        assert!(!serde_json::to_string(&downloads.list).unwrap().contains(r#""seen""#));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

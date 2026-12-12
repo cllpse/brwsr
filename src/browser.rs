@@ -3028,7 +3028,8 @@ impl Render for Browser {
                         ))
                     })
                     .when(shown.downloads, |this| {
-                        this.child(icon_button("downloads", Icon::Downloads, true, &look).on_click(
+                        let tint = shown.new_download.then_some(look.accent);
+                        this.child(toolbar::tinted_icon_button("downloads", Icon::Downloads, true, tint, &look).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.show_page(pages::DOWNLOADS_URL, window, cx)
                             }),
@@ -3175,6 +3176,8 @@ struct Shown {
     new_tab: bool,
     /// Where shown, and the list has something in it.
     downloads: bool,
+    /// A download the downloads page hasn't shown yet.
+    new_download: bool,
     bookmarks: bool,
     history: bool,
 }
@@ -3191,6 +3194,7 @@ impl Shown {
             bookmark_tab: settings.shown(Button::BookmarkTab),
             new_tab: settings.shown(Button::NewTab),
             downloads: settings.shown(Button::Downloads) && !downloads.is_empty(),
+            new_download: downloads.unseen(),
             bookmarks: settings.shown(Button::Bookmarks),
             history: settings.shown(Button::History),
         }

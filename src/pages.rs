@@ -88,7 +88,11 @@ wrap_scheme_handler_factory! {
             let (mime, body) = match (page.as_str(), url.path()) {
                 ("history", "/") => ("text/html", history_page(&library::lock())),
                 ("bookmarks", "/") => ("text/html", bookmarks_page(&library::lock())),
-                ("downloads", "/") => ("text/html", downloads_page(&downloads::lock())),
+                ("downloads", "/") => {
+                    let mut list = downloads::lock();
+                    list.mark_seen();
+                    ("text/html", downloads_page(&list))
+                }
                 ("settings", "/") => ("text/html", settings_page(&settings::lock())),
                 ("history", "/delete") if post => {
                     library::lock().remove_history(&values("url"));
