@@ -1,8 +1,8 @@
+<img alt="preview" src="assets/preview.png" />
+
 <p align="center">
   <img src="assets/brwsr.svg" width="128" height="128" alt="brwsr">
 </p>
-
-<img alt="preview" src="assets/preview.png" />
 
 <h1 align="center">brwsr</h1>
 
