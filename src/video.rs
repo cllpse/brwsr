@@ -11,7 +11,8 @@
 //! keeping the display awake (Hyprland's `inhibitingIdle`), as it shows
 //! Chrome's, and window rules that read that work for brwsr too. Chromium,
 //! drawing into the window, holds an inhibitor of its own for a playing
-//! video as well (see docs/how-it-works.md), so this may be redundant.
+//! video as well, but loses it for good once its tab has been hidden, even
+//! with the video playing in front again (see docs/how-it-works.md).
 //!
 //! Blink's rule (`VideoWakeLock::ShouldBeActive`): a `<video>` that plays,
 //! on a visible page, and is either audible or else over 75% in view and
