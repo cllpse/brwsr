@@ -14,7 +14,7 @@
 
 ## Features
 
-- **Chrome's engine.** Pages render in Chromium 158 through CEF, with the same Blink and V8 as Chrome 158, so sites work as they do there. The window and toolbar are Rust (GPUI), and Chromium's frames go to the compositor without a copy, at 165 fps on a 4K display.
+- **Chrome's engine.** Pages render in Chromium 158 through [CEF](https://github.com/chromiumembedded/cef), with the same Blink and V8 as Chrome 158, so sites work as they do there. The window and toolbar are Rust (GPUI), and Chromium's frames go to the compositor without a copy, at 165 fps on a 4K display.
 - **One row.** The tabs share a row with the buttons, and the tab in front is the address field, as in Safari's Compact tab layout.
 - **Smart Search.** Click the tab in front to type: it completes sites you visit often, suggests pages and past searches from your history, and searches Google.
 - **Your desktop's look.** Colors and font come from the Omarchy theme, animations take Hyprland's timings, and pages that have a dark look use it under a dark theme. All three follow a theme change at once.
@@ -104,25 +104,23 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 
 ## Performance
 
-Against Google Chrome on the same Chromium version, so Blink and V8 are the same and the differences are everything around them. Measured with brwsr 0.15 on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; one round of `bench/suite.py`, so differences of a few percent are noise. Lower is better, except frame rates and scores. The last column is brwsr's figure against Chrome's: −68% means 68% less than Chrome.
+Against Google Chrome on the same Chromium version, so Blink and V8 are the same and the differences are everything around them. Measured with brwsr 0.15 on a Ryzen 7 8745HS with Radeon 780M graphics and a 4K display at 165 Hz; one round of `bench/suite.py`, so differences of a few percent are noise. Lower is better, except frame rates and scores. The last column compares brwsr with Chrome: ↑ where brwsr does better, by how much, ↓ where it does worse, and – where the two are within 5% of each other.
 
-| | brwsr | Chrome | brwsr vs Chrome |
+| | brwsr | Chrome | Difference |
 |---|---|---|---|
-| Startup: launch to window | 0.28 s | 0.28 s | 0% |
-| Startup: memory, one page open | **182 MB** | 213 MB | −15% |
-| Scrolling: frame rate | 165 fps | 165 fps | 0% |
-| Scrolling: frame time, 95th percentile | 6.2 ms | 6.2 ms | 0% |
-| Scrolling: CPU, power | 17%, 14.2 W | 17%, 14.3 W | 0%, −1% |
-| WebGL: frame rate, power | 165 fps, 25.3 W | 160 fps, **23.6 W** | +3%, +7% |
-| 4K video at 60 fps: frames dropped, power | 0, **11.7 W** | 0, 12.3 W | 0, −5% |
-| 40 tabs at rest: CPU | **3.0%** | 9.3% | −68% |
-| 20 popular sites loaded: memory (1) | **2.74 GB** | 2.82 GB | −3% |
-| Speedometer 3.1 (2) | 23.3 ± 6.3 | **29.9 ± 7.6** | −22% |
-| MotionMark 1.3.1 (2, 3) | 295 | **1684** | −82% |
+| Startup: launch to window | 0.28 s | 0.28 s | – |
+| Startup: memory, one page open | **182 MB** | 213 MB | ↑ 15% |
+| Scrolling: frame rate | 165 fps | 165 fps | – |
+| Scrolling: frame time, 95th percentile | 6.2 ms | 6.2 ms | – |
+| Scrolling: CPU, power | 17%, 14.2 W | 17%, 14.3 W | –, – |
+| WebGL: frame rate, power | 165 fps, 25.3 W | 160 fps, **23.6 W** | –, ↓ 7% |
+| 4K video at 60 fps: frames dropped, power | 0, **11.7 W** | 0, 12.3 W | –, – |
+| 40 tabs at rest: CPU | **3.0%** | 9.3% | ↑ 68% |
+| 20 popular sites loaded: memory (1) | **2.74 GB** | 2.82 GB | – |
+| Speedometer 3.1 (2) | 23.3 ± 6.3 | **29.9 ± 7.6** | ↓ 22% |
 
 1. brwsr blocks ads on them; Chrome ran without an ad blocker.
 2. Measured with brwsr 0.4.0, which drew pages off screen; not measured again since.
-3. brwsr draws a page at 30 fps while its frames change little, which saves power on small animations (Wikipedia's pulsing dot kept the GPU 20% busy at 165 Hz, off screen). MotionMark lowers its load as the frame rate drops, so its scenes shrink to almost nothing. Without that mode, brwsr scored 1260.
 
 All the measurements, 0.15's and the earlier ones, what each one means, and how to run them: [docs/benchmarks.md](docs/benchmarks.md).
 
