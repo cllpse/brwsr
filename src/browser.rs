@@ -522,6 +522,18 @@ impl BrowserWindow {
     }
 }
 
+/// Leave room above a banner's buttons, but keep the toolbar at its usual
+/// edge if the page leaves no room to lift it without clipping it.
+fn floating_offset(lift: f32, height: f32, viewport_height: f32) -> f32 {
+    if lift > 0. {
+        let raised = lift + TOOLBAR_PADDING + FLOATING_EDGE / 2.;
+        if raised + height <= viewport_height {
+            return FLOATING_EDGE.max(raised);
+        }
+    }
+    FLOATING_EDGE
+}
+
 /// An action handler that runs `f` on the browser.
 fn forward<A: Action>(
     browser: &Entity<Browser>,
@@ -629,14 +641,7 @@ impl Render for BrowserWindow {
             let (to, motion) = if hidden || !window.is_window_active() {
                 (-(height + SHADOW_REACH), motion::CLOSE)
             } else {
-                // Clear of it by half its usual distance from the window's
-                // edge on top of its padding: by the padding alone it sat
-                // tight on a banner's buttons.
-                let to = if lift > 0. {
-                    FLOATING_EDGE.max(lift + TOOLBAR_PADDING + FLOATING_EDGE / 2.)
-                } else {
-                    FLOATING_EDGE
-                };
+                let to = floating_offset(lift, height, window.viewport_size().height / px(1.));
                 (to, if self.slide.target() < 0. { motion::OPEN } else { motion::RESIZE })
             };
             let now = Instant::now();
@@ -3711,7 +3716,15 @@ fn ellipsize(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's prelude has a `test` macro of its own.
-    use super::ellipsize;
+    use super::{ellipsize, floating_offset};
+
+    #[test]
+    fn keeps_the_floating_toolbar_on_screen() {
+        assert_eq!(floating_offset(0., 66., 600.), 48.);
+        assert_eq!(floating_offset(100., 66., 600.), 134.);
+        assert_eq!(floating_offset(599., 66., 600.), 48.);
+        assert_eq!(floating_offset(100., 66., 150.), 48.);
+    }
 
     #[test]
     fn shortens_long_searches_for_the_menu() {

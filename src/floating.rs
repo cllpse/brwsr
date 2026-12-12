@@ -290,7 +290,9 @@ const PAGE_SCRIPT: &str = r#"(marker, side, bottom, height, most, throttle) => {
         if (hit && !seen.has(hit)) {
           seen.add(hit);
           let box = null;
-          for (let a = hit; a && a.nodeType === 1 && a !== document.body; a = a.parentElement) {
+          // A short document's background can be hit below its root box.
+          // Neither the root nor the body is an obstruction to dodge.
+          for (let a = hit; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
             const rect = a.getBoundingClientRect();
             if (rect.height > h * most) break;
             box = rect;

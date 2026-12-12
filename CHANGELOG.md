@@ -4,6 +4,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 ## Unreleased
 
+- Keep the floating bottom toolbar visible after refocusing when a page would push it offscreen.
 - **Search engines**: DuckDuckGo is the default, and Google is built in. Add any engine in Settings with a name, a keyword and its address.
 - **Keywords** search another engine once: `w Copenhagen` or `Copenhagen !w` searches Wikipedia, `g` Google, `gh` GitHub, `aw` the Arch Wiki, and 25 more, listed in Settings.
 - **Less tracking, nothing broken.** Ads on other sites get no cookies, so they can't follow you from site to site; sites are told you don't want your data sold or shared (Global Privacy Control); and Chromium no longer calls Google to check for AI Mode, look up forms, ask the time or report on Google's sites, nor sends link pings or offers the Privacy Sandbox's ad APIs. Ad blocking can be turned off and on in Settings. Each is on by default and can be turned off there.
