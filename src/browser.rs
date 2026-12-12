@@ -327,6 +327,9 @@ impl BrowserWindow {
         let browser = cx.new(|cx| Browser::new(window, cx));
         // The active tab may have changed.
         let observe = cx.observe(&browser, |_, _, cx| cx.notify());
+        // The floating toolbar leaves as the window loses focus, and comes
+        // back as it gets it again.
+        cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
         Self {
             browser,
             overlay: Overlay::new(),
@@ -442,7 +445,10 @@ impl Render for BrowserWindow {
             let window_width = window.viewport_size().width / px(1.);
             let side = px((window_width - toolbar_width(window_width, true)) / 2.);
             // How far from its edge of the window it heads, and how it moves
-            // there: out of sight, shadow and all, while hidden, leaving and
+            // there: out of sight, shadow and all, while hidden or while the
+            // window isn't focused (Hyprland makes an unfocused window
+            // translucent, every surface of it, and the toolbar over a page
+            // shouldn't show the page through it), leaving and
             // coming back as a window closes and opens; at the bottom, above
             // what the page keeps under it, as a window moves; else its
             // place.
@@ -453,7 +459,8 @@ impl Render for BrowserWindow {
             } else {
                 0.
             };
-            let (to, motion) = if show == Show::Hide && browser.read(cx).hiding.hidden() {
+            let hidden = show == Show::Hide && browser.read(cx).hiding.hidden();
+            let (to, motion) = if hidden || !window.is_window_active() {
                 (-(height + SHADOW_REACH), motion::CLOSE)
             } else {
                 // Clear of it by half its usual distance from the window's

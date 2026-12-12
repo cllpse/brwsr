@@ -2,6 +2,11 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
+## Unreleased
+
+- **No more see-through flash on a new page.** Until Chromium draws a page's first frame, its area is white, as in Chrome, rather than showing the desktop through the window.
+- **The toolbar on top of the page leaves while the window isn't focused**, and comes back when it is: Hyprland makes an unfocused window translucent, and the page showed through the toolbar.
+
 ## 0.16.5 (12 December 2026)
 
 - **Restore last time's tabs.** After a restart, Ctrl+Shift+T reopens the tabs that were open when brwsr closed, once the tabs closed since the start are reopened, as in Chrome. They're saved as they change, so they also survive a crash.

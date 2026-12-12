@@ -65,7 +65,7 @@ Besides the pages you open, brwsr connects to:
 `brwsr://settings` (the gear) sets:
 
 - **Position**: the toolbar at the top or the bottom of the window.
-- **Display on top**: the toolbar floats over the page, which scrolls under it, instead of taking a row of its own. At the top, pages make room for it; at the bottom, it rises above what stays put there, such as a cookie banner or a message field. Floating, it shows one of three ways:
+- **Display on top**: the toolbar floats over the page, which scrolls under it, instead of taking a row of its own. At the top, pages make room for it; at the bottom, it rises above what stays put there, such as a cookie banner or a message field. Floating, it slides out of sight while another window has the focus, and shows one of three ways:
   - **Always shown** (the default).
   - **Hidden while reading**: it slides away as you scroll down or type, and comes back as you scroll up, point at the edge it hid behind, press Ctrl+L or switch tabs.
   - **Small until used**: just the site's name, until you point at it or press Ctrl+L.
