@@ -84,8 +84,8 @@ Pages open at 150% zoom unless Settings has another, as in Chrome with its defau
 brwsr needs Omarchy on x86-64. It's tested on AMD graphics (Radeon 780M); other GPUs are untested. Download `brwsr-<version>-x86_64.tar.zst` from the [releases](https://github.com/cllpse/brwsr/releases), then:
 
 ```sh
-tar -xf brwsr-0.16.6-x86_64.tar.zst
-brwsr-0.16.6-x86_64/install.sh
+tar -xf brwsr-0.16.7-x86_64.tar.zst
+brwsr-0.16.7-x86_64/install.sh
 ```
 
 It installs for your user, without root, and adds brwsr to the app launcher. A newer release's `install.sh` updates it, and `install.sh --uninstall` removes it; your profile in `~/.local/share/brwsr` stays either way.
