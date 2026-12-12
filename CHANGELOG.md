@@ -2,7 +2,7 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
-## Unreleased
+## 0.16.8 (12 December 2026)
 
 - An incognito window's tabs sit in a capsule of the theme's text color, its mask in the toolbar's.
 - The selected rows of the history, bookmarks and downloads pages are in the theme's accent.
