@@ -13,9 +13,10 @@
 #      changelog (an Unreleased section becomes the version, with the CEF line
 #      first), Cargo.toml, the README, the package (package.sh), and the AUR
 #      recipe. That's the commit "Release <version>".
-#   3. Both are pushed to main, and a draft release made of the package, with
-#      notes as earlier releases' (their Known limits carried over), which is
-#      published by hand once checked.
+#   3. Both are pushed to main, and the package released, with notes as
+#      earlier releases' (their Known limits carried over). A release that
+#      builds and passes its tests and clippy is taken to be sound: nothing
+#      waits for a person.
 # Anything that fails stops it, so the run fails and GitHub says so.
 #
 # Settings come from the environment:
@@ -182,7 +183,7 @@ fi
 git add CHANGELOG.md Cargo.toml Cargo.lock README.md packaging/aur
 git commit -q -m "Release $new"
 git push origin HEAD:main
-gh release create "v$new" "$archive" "$archive.sha256" --draft --target "$(git rev-parse HEAD)" \
+gh release create "v$new" "$archive" "$archive.sha256" --target "$(git rev-parse HEAD)" \
   --title "brwsr $new" --notes-file "$notes"
-summary "Released brwsr $new on CEF $version as a draft: check it, then publish it."
+summary "Released brwsr $new on CEF $version."
 output "release=$new"

@@ -3,7 +3,7 @@ name: CEF update
 # Every six hours, looks for a newer CEF than cef.sh's among cllpse/brwsr-cef's
 # releases (its Watch CEF for brwsr workflow builds every new stable CEF, of
 # any major version, every night there is one), and when there is one, and
-# the cef crate for it, moves brwsr to it and makes a draft release: see
+# the cef crate for it, moves brwsr to it and releases it: see
 # packaging/cef-update.sh. A run that fails, as when a new major version's API
 # breaks the build, makes GitHub tell whoever last changed the schedule below.
 #
@@ -25,7 +25,7 @@ on:
         default: false
 
 permissions:
-  contents: write # the commits on main, and the draft release
+  contents: write # the commits on main, and the release
 
 concurrency:
   group: cef-update
@@ -68,14 +68,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           packaging/cef-update.sh
-
-      # A draft release tells no one, so an issue does.
-      - name: Say a release waits
-        if: steps.check.outputs.new == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          gh issue create --title "brwsr $version is ready to publish" --assignee "$GITHUB_REPOSITORY_OWNER" --body \
-            "The CEF update workflow moved brwsr to $(sed -n 's/^version=//p' cef.sh) and made a draft release of $version: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases. Check it (install it from the draft's archive), then publish it, and close this issue."
 
       # A dry run's package, to look at.
       - uses: actions/upload-artifact@v7
