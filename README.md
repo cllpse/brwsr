@@ -145,9 +145,9 @@ Against Google Chrome, which renders with the same Blink and V8, so the differen
 | Speedometer 3.1: JavaScript and DOM<sup>2</sup> | 25.6 | 31.7 | $\color{red}{\downarrow\ \textsf{19\\%}}$ |
 | MotionMark 1.3.1: graphics | 1615 | 1722 | $\color{red}{\downarrow\ \textsf{6\\%}}$ |
 
-<sup>1</sup> brwsr blocks ads on them; Chrome ran without an ad blocker.
+<sub><sup>1</sup> brwsr blocks ads on them; Chrome ran without an ad blocker.</sub>
 
-<sup>2</sup> The median of three runs; each run's own margin is about ±6. brwsr's ad blocking and page scripts don't affect it: it scores the same without them.
+<sub><sup>2</sup> The median of three runs; each run's own margin is about ±6. brwsr's ad blocking and page scripts don't affect it: it scores the same without them.</sub>
 
 All the measurements, these and the earlier ones, what each one means, and how to run them: [docs/benchmarks.md](docs/benchmarks.md).
 

@@ -36,11 +36,11 @@ brwsr 0.16.3 drew a page at 30 fps while its frames changed 2% of it or less; th
 | Speedometer 3.1<sup>3</sup> | JavaScript and DOM work: score, three runs | 25.1, 25.6, 25.9 | 31.3, 31.7, 32.1 | $\color{red}{\downarrow\ \textsf{19\\%}}$ |
 | MotionMark 1.3.1 | Graphics under load, shortened to 8 s a test: score | 1615 ± 9% | 1722 ± 12% | $\color{red}{\downarrow\ \textsf{6\\%}}$ |
 
-<sup>1</sup> Chrome's power with audio was 7.5 W the day before; something else in Chrome was busy this round.
+<sub><sup>1</sup> Chrome's power with audio was 7.5 W the day before; something else in Chrome was busy this round.</sub>
 
-<sup>2</sup> brwsr blocks ads on them; Chrome ran without an ad blocker. The CPU and power once loaded swing widely between rounds in every browser, and aren't listed.
+<sub><sup>2</sup> brwsr blocks ads on them; Chrome ran without an ad blocker. The CPU and power once loaded swing widely between rounds in every browser, and aren't listed.</sub>
 
-<sup>3</sup> The same in brwsr 0.16.3, with the 30 fps mode, without it, and without ad blocking: 25.5 in three rounds each.
+<sub><sup>3</sup> The same in brwsr 0.16.3, with the 30 fps mode, without it, and without ad blocking: 25.5 in three rounds each.</sub>
 
 The 30 fps mode, measured with 0.16.3 that morning: MotionMark scored 423 with it and 1520 without it. It saved 2.3 W on an idle page whose only motion was a small pulsing dot (6.8 W against 9.1 W, and 6% of brwsr's CPU against 12%). Chrome has no such cap, so it was removed.
 
@@ -78,9 +78,9 @@ brwsr 0.15 has Chromium draw each page straight into the window (see [how-it-wor
 | 20 sites: memory<sup>1</sup> | Opening 20 popular sites at once, once loaded | 2744 MB | 2923 MB | 2821 MB | $\color{darkgray}{\textsf{none}}$ |
 | 20 sites: load time<sup>2</sup> | Until all loaded | 5.3 s | 5.1 s | 6.0 s | $\color{green}{\uparrow\ \textsf{12\\%}}$ |
 
-<sup>1</sup> brwsr blocks ads on them; Chrome ran without an ad blocker.
+<sub><sup>1</sup> brwsr blocks ads on them; Chrome ran without an ad blocker.</sub>
 
-<sup>2</sup> In the round above, one site took 16 s in 0.15 (12.1 s for all 20); a second round of 0.15 against a 0.15 build drawing off screen gave 5.3 s and 5.1 s, which is in this row. Chrome's is from the round above. The CPU and power once loaded swung widely between rounds in every browser, and aren't listed.
+<sub><sup>2</sup> In the round above, one site took 16 s in 0.15 (12.1 s for all 20); a second round of 0.15 against a 0.15 build drawing off screen gave 5.3 s and 5.1 s, which is in this row. Chrome's is from the round above. The CPU and power once loaded swung widely between rounds in every browser, and aren't listed.</sub>
 
 Not measured again: the latencies from Wayland traces. Embedded, Chromium commits its own frames, as Chrome does.
 
@@ -138,13 +138,13 @@ brwsr 0.4.0 (CEF 158.0.8127.89) against Google Chrome 158.0.8127.107, the same C
 | Speedometer 3.1 | Web app responsiveness, shortened to 3 iterations: score | 23.3 +/- 6.3 | 29.9 +/- 7.6 | $\color{red}{\downarrow\ \textsf{22\\%}}$ |
 | MotionMark 1.3.1<sup>4</sup> | Graphics under load, shortened to 8 s a test: score | 295 (1260 without the 30 fps mode) | 1684 | $\color{red}{\downarrow\ \textsf{82\\%}}$ |
 
-<sup>1</sup> From Wayland traces of single runs (`WAYLAND_DEBUG`, commits against `wp_presentation` feedback), not the suite; ranges are over runs.
+<sub><sup>1</sup> From Wayland traces of single runs (`WAYLAND_DEBUG`, commits against `wp_presentation` feedback), not the suite; ranges are over runs.</sub>
 
-<sup>2</sup> brwsr's page draws at the display's rate, but the GPU can't keep up: a quarter to half of its frames are replaced before they're shown (89 to 123 shown per second, against Chrome's 83). Hence its power.
+<sub><sup>2</sup> brwsr's page draws at the display's rate, but the GPU can't keep up: a quarter to half of its frames are replaced before they're shown (89 to 123 shown per second, against Chrome's 83). Hence its power.</sub>
 
-<sup>3</sup> brwsr blocks ads on them; Chrome ran without an ad blocker.
+<sub><sup>3</sup> brwsr blocks ads on them; Chrome ran without an ad blocker.</sub>
 
-<sup>4</sup> brwsr draws a page at 30 fps while its frames change 2% of it or less. MotionMark lowers its load when the frame rate drops, which shrinks the changes further, so its Multiply and Suits tests end at almost nothing. With that mode off, brwsr scores 1260. Speedometer scores the same either way.
+<sub><sup>4</sup> brwsr draws a page at 30 fps while its frames change 2% of it or less. MotionMark lowers its load when the frame rate drops, which shrinks the changes further, so its Multiply and Suits tests end at almost nothing. With that mode off, brwsr scores 1260. Speedometer scores the same either way.</sub>
 
 ## Not yet measured: FedCM off and real popups
 
