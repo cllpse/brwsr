@@ -21,7 +21,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 - History keeps a page for 90 days after its last visit.
 - **Settings, regrouped**: Toolbar, Search, Privacy, Tabs, Pages, Keys and Extensions, in a column of rounded tables with quieter descriptions, the keywords in a grid, and an "On restart" tag on the settings that wait for one.
 - The history, bookmarks, downloads and settings pages' buttons are pills in the theme's colors: green for the main action, red for removing, gray for the rest.
-- Other sites can no longer tell which sites are in your history from the new tab page's favicons.
+- **Sites can no longer read your history or bookmarks.** Any page could fetch brwsr://history and brwsr://bookmarks and read them whole, or tell which sites you'd visited from the new tab page's favicons. brwsr's pages now answer only a tab opening them, and each other.
 - A key taken from a shortcut in Settings stops running it at once, rather than at the next start.
 - A site with ad blocking turned off is left alone from the moment it's opened, not only once it has loaded.
 - Typing in the Smart Search field is quick again with a long history.

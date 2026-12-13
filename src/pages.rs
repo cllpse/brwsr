@@ -133,6 +133,15 @@ wrap_scheme_handler_factory! {
             let method = CefString::from(&request.method()).to_string();
             let from = frame.map(|frame| CefString::from(&frame.url()).to_string());
             let page = url.host_str().unwrap_or_default().to_string();
+            // Opened in a tab, or asked for by one of these pages: not by a
+            // site's page, which could read history and bookmarks with a
+            // no-cors fetch (the scheme isn't CORS-enabled, and such a
+            // fetch still got the page whole), nor show them in a frame to
+            // have their buttons clicked.
+            let opened = request.resource_type() == ResourceType::MAIN_FRAME;
+            if !opened && !from.as_ref().is_some_and(|from| from.starts_with(&format!("{SCHEME}://"))) {
+                return None;
+            }
             // Only the page itself may act, or read the downloads' progress.
             let own = from.is_some_and(|from| from.starts_with(&format!("{SCHEME}://{page}/")));
             let post = method == "POST" && own;
