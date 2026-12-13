@@ -4,7 +4,7 @@
 # built by package.sh. Installed system-wide, where install.sh installs for
 # one user in ~/.local.
 pkgname=brwsr-bin
-pkgver=0.16.9
+pkgver=0.16.10
 pkgrel=1
 pkgdesc='A fast Wayland web browser for Omarchy and Hyprland: Chromium through CEF, with a Rust (GPUI) window'
 arch=('x86_64')
@@ -24,7 +24,7 @@ conflicts=('brwsr')
 # Built and stripped by package.sh already.
 options=('!strip' '!debug')
 source=("https://github.com/cllpse/brwsr/releases/download/v${pkgver}/brwsr-${pkgver}-x86_64.tar.zst")
-sha256sums=('0925489197c335368bc908ecfb576686a0e29ea5e4c5ffa0f0101dc2410dfe2d')
+sha256sums=('cf4a6e9b1c563591f2461e5767d10acb023ebeafc12090b073e57432a6354927')
 
 package() {
   cd "brwsr-${pkgver}-x86_64"

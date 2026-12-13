@@ -2,8 +2,9 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
-## Unreleased
+## 0.16.10 (13 December 2026)
 
+- Chromium 158.0.8127.108, through CEF 158.0.7.
 - **No white flash under a dark theme**: a tab opening or waking from sleep shows the theme's background until its page draws, rather than white.
 - Keep the floating bottom toolbar visible after refocusing when a page would push it offscreen.
 - **Search engines**: DuckDuckGo is the default, and Google is built in. Add any engine in Settings with a name, a keyword and its address.
