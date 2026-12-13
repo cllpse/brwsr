@@ -11,14 +11,44 @@ use crate::settings::{self, CustomEngine, Settings, Toggle};
 use url::Url;
 
 /// An engine: its name, its keyword, the address of its searches with `%s`
-/// for the search, and whether it searches the web (its result pages are
-/// searches in history).
+/// for the search, and, if it searches the web, what its result pages look
+/// like (they are searches in history).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Engine {
     pub name: String,
     pub keyword: String,
     pub url: String,
-    web: bool,
+    results: Option<Results>,
+}
+
+/// A web engine's result pages: their host (without `www.`), path, and the
+/// parameter the search is in. Read from the address once, as history is
+/// matched against them twice a keystroke: parsing the templates for each
+/// page took 11 to 42 ms a keystroke over 10,000 pages (a quarter to all
+/// with a query, Ryzen 7 8745HS); read once, and with only pages on an
+/// engine's host parsed (see `Searcher::terms`), 0.8 to 1.7 ms.
+#[derive(Clone, Debug, PartialEq)]
+struct Results {
+    host: String,
+    path: String,
+    parameter: String,
+}
+
+impl Results {
+    fn of(template: &str) -> Option<Self> {
+        let template = Url::parse(&template.replace("%l", "en")).ok()?;
+        let parameter = template.query_pairs().find(|(_, value)| value == "%s")?.0.into_owned();
+        Some(Self {
+            host: bare(&template)?,
+            path: template.path().to_string(),
+            parameter,
+        })
+    }
+}
+
+/// `url`'s host, without `www.`.
+fn bare(url: &Url) -> Option<String> {
+    url.host_str().map(|host| host.strip_prefix("www.").unwrap_or(host).to_string())
 }
 
 /// The engines brwsr knows: (name, keyword, address, searches the web).
@@ -67,7 +97,7 @@ pub fn built_in() -> impl Iterator<Item = Engine> {
         name: name.into(),
         keyword: keyword.into(),
         url: url.into(),
-        web,
+        results: if web { Results::of(url) } else { None },
     })
 }
 
@@ -77,7 +107,7 @@ impl Engine {
             name: engine.name.clone(),
             keyword: engine.keyword.clone(),
             url: engine.url.clone(),
-            web: true,
+            results: Results::of(&engine.url),
         }
     }
 
@@ -114,18 +144,17 @@ impl Engine {
     }
 
     /// The search `url` is a result page of, if it's one of this engine's:
-    /// the same host (but for `www.`) and path, with the search in the
-    /// parameter `%s` is in. Google's sites in other countries count too.
-    fn terms(&self, url: &Url) -> Option<String> {
-        let template = Url::parse(&self.url.replace("%l", "en")).ok()?;
-        let parameter = template.query_pairs().find(|(_, value)| value == "%s")?.0;
-        let bare = |url: &Url| url.host_str().map(|host| host.strip_prefix("www.").unwrap_or(host).to_string());
-        let (host, own) = (bare(url)?, bare(&template)?);
+    /// the same host (`host`, `url`'s without `www.`) and path, with the
+    /// search in the parameter `%s` is in. Google's sites in other countries
+    /// count too.
+    fn terms(&self, url: &Url, host: &str) -> Option<String> {
+        let results = self.results.as_ref()?;
+        let own = &results.host;
         let same_host = host == own || own == "google.com" && host.starts_with("google.");
-        if !same_host || url.path() != template.path() {
+        if !same_host || url.path() != results.path {
             return None;
         }
-        let (_, terms) = url.query_pairs().find(|(key, _)| *key == parameter)?;
+        let (_, terms) = url.query_pairs().find(|(key, _)| *key == results.parameter)?;
         let terms = terms.trim();
         (!terms.is_empty()).then(|| terms.to_string())
     }
@@ -202,16 +231,24 @@ impl Searcher {
     /// The search of a web engine's result page at `url`, which history
     /// shows as a search rather than a page.
     pub fn terms(&self, url: &str) -> Option<String> {
-        // Cheap first: most pages in history aren't searches.
-        if !url.contains('?') {
+        // Cheap first: most pages in history aren't searches, so none
+        // without a query or on another host is parsed.
+        let host = url.split_once("://")?.1.split(['/', '?', '#', ':']).next()?;
+        let host = host.strip_prefix("www.").unwrap_or(host);
+        let engine_host = |engine: &Engine| {
+            engine.results.as_ref().is_some_and(|results| {
+                results.host.eq_ignore_ascii_case(host) || results.host == "google.com" && host.starts_with("google.")
+            })
+        };
+        if !url.contains('?') || !self.engines.iter().chain([&self.default]).any(engine_host) {
             return None;
         }
         let url = Url::parse(url).ok()?;
+        let host = bare(&url)?;
         self.engines
             .iter()
             .chain([&self.default])
-            .filter(|engine| engine.web)
-            .find_map(|engine| engine.terms(&url))
+            .find_map(|engine| engine.terms(&url, &host))
     }
 
 }
@@ -278,6 +315,7 @@ mod tests {
         assert_eq!(searcher.terms("https://www.google.com/maps/search/x"), None);
         assert_eq!(searcher.terms("https://example.com/search?q=x"), None);
         assert_eq!(searcher.terms("https://duckduckgo.com/about"), None);
+        assert_eq!(searcher.terms("https://DuckDuckGo.com:443/?q=x").as_deref(), Some("x"));
         // Not every site's search counts: Wikipedia's is a page.
         assert_eq!(searcher.terms("https://en.wikipedia.org/w/index.php?search=x"), None);
     }

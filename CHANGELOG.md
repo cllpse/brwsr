@@ -24,6 +24,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 - Other sites can no longer tell which sites are in your history from the new tab page's favicons.
 - A key taken from a shortcut in Settings stops running it at once, rather than at the next start.
 - A site with ad blocking turned off is left alone from the moment it's opened, not only once it has loaded.
+- Typing in the Smart Search field is quick again with a long history.
 
 ## 0.16.9 (12 December 2026)
 
