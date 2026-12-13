@@ -175,17 +175,37 @@ fn site(host: &str) -> &str {
     psl::domain_str(host).unwrap_or(host)
 }
 
-/// Whether a request to `url` from a page at `page` goes without cookies:
-/// an ad or analytics request, to a site other than the page's.
-pub fn strips_cookies(url: &str, page: &str) -> bool {
-    let (Ok(url), Ok(page)) = (url::Url::parse(url), url::Url::parse(page)) else {
+/// A page's host and site (its registrable domain), worked out once for
+/// the many requests it makes.
+pub struct Page {
+    host: String,
+    site: String,
+}
+
+impl Page {
+    pub fn new(url: &str) -> Option<Page> {
+        let url = url::Url::parse(url).ok()?;
+        let host = url.host_str()?.to_string();
+        let site = site(&host).to_string();
+        Some(Page { host, site })
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+}
+
+/// Whether a request to `url` from `page` goes without cookies: an ad or
+/// analytics request, to a site other than the page's.
+pub fn strips_cookies(url: &str, page: &Page) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
         return false;
     };
-    let (Some(host), Some(page_host)) = (url.host_str(), page.host_str()) else {
+    let Some(host) = url.host_str() else {
         return false;
     };
     let domain = site(host);
-    if domain == site(page_host) {
+    if domain == page.site {
         return false;
     }
     let google = domain.starts_with("google.")
@@ -265,6 +285,7 @@ mod tests {
 
     #[test]
     fn strips_only_third_party_ads() {
+        let strips_cookies = |url, page| strips_cookies(url, &Page::new(page).unwrap());
         let page = "https://www.theverge.com/";
         assert!(strips_cookies("https://cm.g.doubleclick.net/pixel?x=1", page));
         assert!(strips_cookies("https://pixel.rubiconproject.com/sync", page));

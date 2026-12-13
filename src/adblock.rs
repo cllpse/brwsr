@@ -40,12 +40,16 @@ use ::adblock::{
     lists::{FilterFormat, ParseOptions},
     request::Request as Check,
 };
-use crate::settings::{self, Toggle};
+use crate::{
+    privacy::Page,
+    settings::{self, Toggle},
+};
 use cef::*;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, RwLock},
     time::{Duration, SystemTime},
 };
@@ -473,18 +477,22 @@ wrap_request_context_handler! {
                 .filter(|url| is_web(url))
                 .or_else(|| request_initiator.map(|origin| origin.to_string()))
                 .unwrap_or_default();
-            let source = if kind.is_none() { url.clone() } else { page.clone() };
-            let method = string(&request.method()).to_ascii_lowercase();
+            let page_site = page_site(&page);
             // A navigation's site is where it goes: `page` is still the
             // one it leaves.
+            let (source, site_skipped) = match kind {
+                None => (&url, skipped(&url)),
+                Some(_) => (&page, page_site.as_ref().is_some_and(|page| settings::ad_block_skips(page.host()))),
+            };
+            let method = string(&request.method()).to_ascii_lowercase();
             let verdict = match engine() {
-                Some(engine) if !skipped(&source) => verdict(&engine, &url, &source, kind, &method),
+                Some(engine) if !site_skipped => verdict(&engine, &url, source, kind, &method),
                 _ => Verdict::Allow,
             };
             let gpc = crate::privacy::gpc();
             let no_cookies = kind.is_some()
                 && settings::live(Toggle::StripAdCookies)
-                && crate::privacy::strips_cookies(&url, &page);
+                && page_site.is_some_and(|page| crate::privacy::strips_cookies(&url, &page));
             match verdict {
                 Verdict::Block => Some(BlockRequest::new()),
                 // Loading a page again would drop a form's data.
@@ -501,6 +509,24 @@ wrap_request_context_handler! {
 
 thread_local! {
     static CONTEXT: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
+    /// The page the last request on CEF's IO thread came from, worked out:
+    /// a page makes its requests many in a row, which needn't each parse
+    /// its address again.
+    static LAST_PAGE: RefCell<Option<(String, Option<Rc<Page>>)>> = const { RefCell::new(None) };
+}
+
+/// `page`'s host and site, from `LAST_PAGE` when it's the same page.
+fn page_site(page: &str) -> Option<Rc<Page>> {
+    LAST_PAGE.with_borrow_mut(|last| {
+        if let Some((url, site)) = last
+            && url == page
+        {
+            return site.clone();
+        }
+        let site = Page::new(page).map(Rc::new);
+        *last = Some((page.to_string(), site.clone()));
+        site
+    })
 }
 
 /// The request context for tabs: the global one (same profile, cookies and
