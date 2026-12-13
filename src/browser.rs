@@ -305,11 +305,12 @@ fn bind_shortcuts(cx: &mut App) {
             .map_err(|error| eprintln!("brwsr: can't bind {key}: {error}"))
             .ok()
     };
-    // A default no longer a shortcut's goes to the page.
-    for shortcut in crate::keys::SHORTCUTS {
-        for key in shortcut.defaults {
-            bindings.extend(bind(key, Box::new(NoAction), cx));
-        }
+    // A default, or a key bound before, no longer a shortcut's goes to the
+    // page: bindings only add up, so each has to be undone.
+    let before = cx.try_global::<BoundKeys>().map(|bound| bound.0.concat()).unwrap_or_default();
+    let defaults = crate::keys::SHORTCUTS.iter().flat_map(|shortcut| shortcut.defaults.iter().copied());
+    for key in defaults.chain(before.iter().map(String::as_str)) {
+        bindings.extend(bind(key, Box::new(NoAction), cx));
     }
     for (shortcut, keys) in crate::keys::SHORTCUTS.iter().zip(&keys) {
         for key in keys {

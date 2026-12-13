@@ -2,9 +2,10 @@
 //! give them instead (see `settings.rs`), changed at brwsr://settings.
 //!
 //! GPUI looks a key up in its keymap before the page gets it, the latest
-//! binding first. So a change binds every shortcut's default keys to
-//! nothing (the page gets them), then every shortcut's keys to it, after
-//! the bindings before: a default that's still a shortcut's comes back.
+//! binding first. So a change binds every shortcut's default keys, and the
+//! keys bound before, to nothing (the page gets them), then every
+//! shortcut's keys to it, after the bindings before: a key that's still a
+//! shortcut's comes back.
 //! Bindings are only added, a few dozen a change, never removed: clearing
 //! the keymap would clear GPUI Kit's own, its fields' Ctrl+A among them.
 //!
