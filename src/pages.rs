@@ -701,7 +701,10 @@ fn choices(id: &str, name: &str, off: bool, rows: &[(&str, &str, &str, bool)]) -
     for &(key, label, does, chosen) in rows {
         let _ = write!(
             html,
-            r#"<tr data-key="{key}" class="choice"><td class="pick"><input type="radio" name="{name}" aria-label="Chosen"{}></td><td>{}</td><td class="wrap">{}</td></tr>"#,
+            r#"<tr data-key="{}" class="choice"><td class="pick"><input type="radio" name="{name}" aria-label="Chosen"{}></td><td>{}</td><td class="wrap">{}</td></tr>"#,
+            // An added engine's is its keyword, which may be anything
+            // without a space.
+            escape(key),
             if chosen { " checked" } else { "" },
             escape(label),
             escape(does),
@@ -1392,6 +1395,12 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escapes_choice_keys() {
+        let html = choices("engine", "engine", false, &[(r#"custom:x"><b>"#, "X", "", true)]);
+        assert!(html.contains(r#"data-key="custom:x&quot;&gt;&lt;b&gt;""#), "{html}");
+    }
 
     #[test]
     fn escapes_page_text() {

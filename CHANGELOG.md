@@ -28,6 +28,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 - Closing or leaving the settings page while it waits for a shortcut's new keys no longer leaves the keys stuck on later settings pages.
 - Pressing Ctrl+Shift+N twice quickly no longer breaks the incognito window that was starting.
 - A setting changed in the incognito window is no longer undone by one changed in the ordinary window right after, nor the other way round.
+- An added search engine whose keyword has a quote or angle bracket no longer breaks the settings page.
 
 ## 0.16.9 (12 December 2026)
 
