@@ -255,26 +255,32 @@ fn emulate_color_scheme(browser: &Browser) {
 
 /// Applies the handlers' changes on GPUI's main thread as they come, then
 /// calls `after` so views can pick them up. Call before creating browsers.
-pub fn start_inbox(after: fn(&mut gpui_kit::App), cx: &mut gpui_kit::App) {
+pub fn start_inbox(after: fn(&[usize], &mut gpui_kit::App), cx: &mut gpui_kit::App) {
     let (sender, mut receiver) = mpsc::unbounded::<Update>();
     INBOX.set(sender).expect("the inbox starts once");
-    let apply = |(id, change): Update| {
+    // The states a batch changed, for `after`.
+    let mut changed = Vec::new();
+    let apply = |(id, change): Update, changed: &mut Vec<usize>| {
         let state = STATES.with_borrow(|states| states.get(&id).and_then(Weak::upgrade));
         if let Some(state) = state {
             change(&mut state.borrow_mut());
+        }
+        if !changed.contains(&id) {
+            changed.push(id);
         }
     };
     cx.spawn(async move |cx| {
         while let Some(first) = receiver.next().await {
             {
                 let _inbox = crate::perf::time(crate::perf::Section::Inbox);
-                apply(first);
+                apply(first, &mut changed);
                 while let Ok(update) = receiver.try_recv() {
-                    apply(update);
+                    apply(update, &mut changed);
                 }
             }
             let _flush = crate::perf::time(crate::perf::Section::Flush);
-            cx.update(after);
+            cx.update(|cx| after(&changed, cx));
+            changed.clear();
         }
     })
     .detach();

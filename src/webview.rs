@@ -199,10 +199,12 @@ pub struct WebView {
 
 impl EventEmitter<WebViewEvent> for WebView {}
 
-/// Live web views, refreshed after every batch of CEF's changes (see
-/// `flush_all`).
+/// Live web views, by their state's id, each refreshed after a batch of
+/// CEF's changes to it (see `flush_all`). Whether it's new, and so to be
+/// refreshed with the next batch whatever it changed: its state may have
+/// changed before the view was made for it (a popup's, or DevTools').
 #[derive(Default)]
-struct WebViews(Vec<WeakEntity<WebView>>);
+struct WebViews(Vec<(usize, WeakEntity<WebView>, bool)>);
 
 impl Global for WebViews {}
 
@@ -261,7 +263,8 @@ impl WebView {
             }),
         ];
         let this = cx.entity().downgrade();
-        cx.default_global::<WebViews>().0.push(this);
+        let id = state.borrow().id;
+        cx.default_global::<WebViews>().0.push((id, this, true));
 
         let mut this = Self {
             state,
@@ -745,21 +748,29 @@ impl WebView {
     }
 }
 
-/// Lets every web view pick up what CEF's handlers changed. Runs after each
-/// batch of their changes (see `client::start_inbox`).
-pub fn flush_all(cx: &mut App) {
-    let views = cx.default_global::<WebViews>().0.clone();
+/// Lets the web views pick up what CEF's handlers changed, after each batch
+/// of their changes (see `client::start_inbox`): those whose states it
+/// changed (`changed`, by id), and new ones. Each view once a batch was
+/// each tab's work for a change in one, such as a cursor change over a
+/// link.
+pub fn flush_all(changed: &[usize], cx: &mut App) {
+    let views: Vec<_> = cx
+        .default_global::<WebViews>()
+        .0
+        .iter_mut()
+        .filter_map(|(id, view, new)| (std::mem::take(new) || changed.contains(id)).then(|| view.clone()))
+        .collect();
     for view in views {
         let _ = view.update(cx, |view, cx| view.flush(cx));
     }
     cx.default_global::<WebViews>()
         .0
-        .retain(|view| view.upgrade().is_some());
+        .retain(|(_, view, _)| view.upgrade().is_some());
 }
 
 /// Asks every browser to close (before quitting).
 pub fn close_all(cx: &mut App) {
-    let views = cx.default_global::<WebViews>().0.clone();
+    let views: Vec<_> = cx.default_global::<WebViews>().0.iter().map(|(_, view, _)| view.clone()).collect();
     for view in views {
         let _ = view.update(cx, |view, _| view.close());
     }
