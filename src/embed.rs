@@ -187,6 +187,52 @@ pub fn create_browser(
     (!browser.is_null()).then(|| browser.wrap_result())
 }
 
+/// `CefBrowserHost::ShowDevTools` for `host`'s page, its DevTools a windowed
+/// browser in the window's surface at `bounds`, as `create_browser` makes a
+/// page's: the cef crate's call copies only the window info's fields of
+/// version 15800, without the parent surface. With `at`, the element there
+/// (DIPs in the page) is inspected. On CEF's UI thread.
+pub fn show_dev_tools(
+    host: &BrowserHost,
+    bounds: (i32, i32, i32, i32),
+    client: &mut Client,
+    settings: &BrowserSettings,
+    at: Option<(i32, i32)>,
+) {
+    let raw = ImplBrowserHost::get_raw(host);
+    let Some(surfaces) = surfaces() else { return };
+    if raw.is_null() {
+        return;
+    }
+    let (x, y, width, height) = bounds;
+    let window_info = WindowInfo {
+        bounds: Rect { x, y, width, height },
+        runtime_style: RuntimeStyle::ALLOY,
+        ..Default::default()
+    };
+    let mut window_info = WindowInfoNext {
+        base: window_info.into(),
+        parent_wayland_surface: surfaces.surface,
+        parent_xdg_surface: std::ptr::null_mut(),
+    };
+    window_info.base.size = size_of::<WindowInfoNext>();
+    let settings: sys::_cef_browser_settings_t = settings.clone().into();
+    let point = at.map(|(x, y)| sys::_cef_point_t { x, y });
+    // SAFETY: the structs outlive the call; CEF takes the reference added to
+    // the client.
+    unsafe {
+        let Some(show) = (*raw).show_dev_tools else { return };
+        client.add_ref();
+        show(
+            raw,
+            &window_info.base,
+            ImplClient::get_raw(client),
+            &settings,
+            point.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
+        );
+    }
+}
+
 /// Places the browser in the window: `CefBrowserHost::SetWindowBounds`, in
 /// DIPs of Chromium's scale.
 pub fn set_bounds(host: &BrowserHost, bounds: (i32, i32, i32, i32)) {

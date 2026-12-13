@@ -27,7 +27,8 @@ impl Session {
         let mut tabs = Vec::new();
         let mut front = 0;
         for (ix, url) in urls.into_iter().enumerate() {
-            if url.is_empty() {
+            // DevTools can't load again without its page.
+            if url.is_empty() || crate::client::is_dev_tools(url) {
                 continue;
             }
             if ix <= active {

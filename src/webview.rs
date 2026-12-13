@@ -69,6 +69,8 @@ pub struct RightClick {
     pub link: Option<String>,
     /// What the editable field clicked allows, if it was one.
     pub editing: Option<Editing>,
+    /// Where, in the page (DIPs), for Inspect.
+    pub page_at: (i32, i32),
     frame: Option<cef::Frame>,
 }
 
@@ -189,6 +191,9 @@ pub struct WebView {
     told_hidden: bool,
     /// The page is in its fullscreen (the Fullscreen API).
     fullscreen: bool,
+    /// The state of the tab of the page's DevTools, while it may be open
+    /// (see `show_dev_tools`).
+    dev_tools: Option<std::rc::Weak<std::cell::RefCell<client::State>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -268,6 +273,7 @@ impl WebView {
             window_hidden: false,
             told_hidden: false,
             fullscreen: false,
+            dev_tools: None,
             _subscriptions: subscriptions,
         };
         this.window_hidden = !window.is_visible();
@@ -281,6 +287,41 @@ impl WebView {
 
     pub fn url(&self) -> String {
         self.state.borrow().url.clone()
+    }
+
+    /// Opens DevTools for the page, inspecting the element at `at` (DIPs in
+    /// the page) if given: a new tab's state, or `None` where it's open
+    /// already (in the tab `dev_tools` names) or can't be.
+    pub fn show_dev_tools(&mut self, at: Option<(i32, i32)>) -> Option<SharedState> {
+        let state = client::show_dev_tools(self.browser.as_ref()?, at)?;
+        self.dev_tools = Some(std::rc::Rc::downgrade(&state));
+        Some(state)
+    }
+
+    /// The state of the tab of the page's DevTools, while it's open.
+    pub fn dev_tools(&self) -> Option<SharedState> {
+        self.dev_tools.as_ref()?.upgrade()
+    }
+
+    pub fn has_dev_tools(&self) -> bool {
+        self.browser.as_ref().is_some_and(client::has_dev_tools)
+    }
+
+    /// Closes the page's DevTools, and with it its tab.
+    pub fn close_dev_tools(&self) {
+        if let Some(browser) = &self.browser {
+            client::close_dev_tools(browser);
+        }
+    }
+
+    /// Whether the view is of `state`.
+    pub fn is_state(&self, state: &SharedState) -> bool {
+        std::rc::Rc::ptr_eq(&self.state, state)
+    }
+
+    /// Whether the view shows DevTools.
+    pub fn is_dev_tools(&self) -> bool {
+        client::is_dev_tools(&self.url())
     }
 
     /// The tooltip under the pointer; empty for none.
@@ -549,6 +590,7 @@ impl WebView {
                 selection: request.selection,
                 link: request.link,
                 editing: request.editing.map(Editing),
+                page_at: request.position,
                 frame: request.frame,
             }));
         }

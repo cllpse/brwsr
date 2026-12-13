@@ -47,6 +47,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("reset-zoom", "Reset the page's zoom", &["ctrl-0"]),
     shortcut("new-incognito-window", "New incognito window", &["ctrl-shift-n"]),
     shortcut("toggle-dark-pages", "Dark pages on or off", &[]),
+    // Chromium's name and keys.
+    shortcut("dev-tools", "Developer tools", &["ctrl-shift-i", "f12"]),
 ];
 
 pub fn find(name: &str) -> Option<&'static Shortcut> {

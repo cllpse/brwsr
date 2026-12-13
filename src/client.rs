@@ -1109,6 +1109,57 @@ pub fn create_browser(state: &State, url: &str) -> Option<Browser> {
     .flatten()
 }
 
+/// Opens DevTools for `browser`'s page, inspecting the element at `at`
+/// (DIPs in the page) if given. DevTools is a browser of its own, embedded
+/// where the page is and made by CEF, reporting to the state returned, for
+/// a tab's view to take, as a popup's does. While it's open CEF shows it
+/// again (and inspects), and `None` comes back. On GPUI's thread.
+pub fn show_dev_tools(browser: &Browser, at: Option<(i32, i32)>) -> Option<SharedState> {
+    let host = browser.host()?;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let shared = Arc::new(Shared::default());
+    let handlers = Handlers { id, shared: shared.clone() };
+    let bounds = crate::embed::placed().map_or((0, 0, 800, 600), |placed| placed.dips);
+    let opened = crate::cef_app::on_ui_thread(move || {
+        let open = host.has_dev_tools() != 0;
+        let settings = BrowserSettings {
+            background_color: BACKGROUND,
+            ..Default::default()
+        };
+        // CEF uses the client only for a new DevTools browser.
+        let mut client = new_client(handlers);
+        crate::embed::show_dev_tools(&host, bounds, &mut client, &settings, at);
+        !open
+    })?;
+    opened.then(|| {
+        let state = State::adopt(id, shared);
+        state.borrow_mut().url = DEV_TOOLS_URL.into();
+        state
+    })
+}
+
+/// Whether `browser`'s page has DevTools open.
+pub fn has_dev_tools(browser: &Browser) -> bool {
+    let Some(host) = browser.host() else { return false };
+    crate::cef_app::on_ui_thread(move || host.has_dev_tools() != 0).unwrap_or(false)
+}
+
+/// Closes `browser`'s page's DevTools, and so its tab.
+pub fn close_dev_tools(browser: &Browser) {
+    if let Some(host) = browser.host() {
+        crate::cef_app::post_to_ui_thread(move || host.close_dev_tools());
+    }
+}
+
+/// Where DevTools' pages are.
+pub const DEV_TOOLS_URL: &str = "devtools://devtools/";
+
+/// Whether `url` is DevTools': its tab can't load it again (on waking,
+/// restoring, reopening), as it belongs to the page it inspects.
+pub fn is_dev_tools(url: &str) -> bool {
+    url.starts_with("devtools:")
+}
+
 fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(str::to_string)
 }

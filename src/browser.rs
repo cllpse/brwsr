@@ -258,7 +258,8 @@ actions!(
         ReopenTab,
         ResetZoom,
         NewIncognitoWindow,
-        ToggleDarkPages
+        ToggleDarkPages,
+        ToggleDevTools
     ]
 );
 
@@ -282,6 +283,7 @@ fn shortcut_action(name: &str) -> Option<Box<dyn gpui_kit::Action>> {
         "reset-zoom" => Box::new(ResetZoom),
         "new-incognito-window" => Box::new(NewIncognitoWindow),
         "toggle-dark-pages" => Box::new(ToggleDarkPages),
+        "dev-tools" => Box::new(ToggleDevTools),
         _ => return None,
     })
 }
@@ -761,6 +763,7 @@ impl Render for BrowserWindow {
             .on_action(forward::<ToggleBookmark>(browser, |b, _, cx| {
                 b.toggle_bookmark(cx)
             }))
+            .on_action(forward::<ToggleDevTools>(browser, Browser::toggle_dev_tools))
             .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen())
             .children(above)
             .child(
@@ -1063,7 +1066,9 @@ impl Browser {
             let busy = page.is_audible()
                 || page.plays_video()
                 || page.browser_id().is_some_and(|id| downloads.going_in(id));
-            if busy || url.is_empty() || url.starts_with(&own) || url == "about:blank" {
+            // DevTools couldn't load again, and needs its page awake.
+            let dev_tools = crate::client::is_dev_tools(&url) || page.dev_tools().is_some();
+            if busy || dev_tools || url.is_empty() || url.starts_with(&own) || url == "about:blank" {
                 continue;
             }
             tab.asleep = Some(Asleep { url, title: page.title() });
@@ -1238,10 +1243,10 @@ impl Browser {
     }
 
     /// Handles a right-click in the page: a link opens in a new tab right
-    /// away. A text field gets a menu of the editing commands it allows
-    /// (brwsr's own, not Chromium's), and
-    /// selected text elsewhere one to copy it; selected text can be searched
-    /// for too. Nothing happens for anything else.
+    /// away. Otherwise a menu (brwsr's own, not Chromium's) has the editing
+    /// commands a text field allows, or Copy for selected text elsewhere, a
+    /// search for selected text, and last Inspect, as Chrome's has (not in
+    /// DevTools itself).
     fn on_right_click(
         &mut self,
         view: &Entity<WebView>,
@@ -1269,10 +1274,12 @@ impl Browser {
             None if !search.is_empty() => vec![EditCommand::Copy],
             None => Vec::new(),
         };
-        if commands.is_empty() && search.is_empty() {
+        let inspect = !view.read(cx).is_dev_tools();
+        if commands.is_empty() && search.is_empty() && !inspect {
             return;
         }
         let this = cx.entity().downgrade();
+        let inspected = (this.clone(), view.clone(), click.page_at);
         let menu = cx.new(|cx| {
             let mut menu = ContextMenu::new(cx);
             for command in commands {
@@ -1290,6 +1297,12 @@ impl Browser {
                 menu = menu.item(label, move |window, cx| {
                     let url = search_url(&search);
                     let _ = this.update(cx, |this, cx| this.open_tab(Some(url), window, cx));
+                });
+            }
+            if inspect {
+                let (this, view, at) = inspected;
+                menu = menu.item("Inspect", move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.inspect(&view, Some(at), window, cx));
                 });
             }
             menu
@@ -1336,6 +1349,40 @@ impl Browser {
         tab._subscription = Some(cx.subscribe_in(&view, window, Self::on_webview_event));
         tab.view = Some(view.clone());
         view
+    }
+
+    /// Developer tools, as Chrome's keys have it: the active page's DevTools
+    /// open in a tab after its, or close where they're open, as they do
+    /// from their own tab.
+    fn toggle_dev_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_view().cloned() else { return };
+        if view.read(cx).is_dev_tools() {
+            self.close_tab(self.active, window, cx);
+        } else if view.read(cx).has_dev_tools() {
+            // Their tab closes as their browser does.
+            view.read(cx).close_dev_tools();
+        } else {
+            self.inspect(&view, None, window, cx);
+        }
+    }
+
+    /// Opens `view`'s page's DevTools, inspecting the element at `at` (DIPs
+    /// in the page) if given: in a new tab after the active one, or in
+    /// theirs, brought to the front, where they're open.
+    fn inspect(&mut self, view: &Entity<WebView>, at: Option<(i32, i32)>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = view.update(cx, |view, _| view.show_dev_tools(at)) {
+            self.open_popup(state, window, cx);
+            return;
+        }
+        let Some(state) = view.read(cx).dev_tools() else { return };
+        if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.view.as_ref().is_some_and(|tab| tab.read(cx).is_state(&state)))
+        {
+            self.activate(ix, window, cx);
+            cx.notify();
+        }
     }
 
     /// Opens a window a page opened in a tab after the active one, as
@@ -1685,7 +1732,7 @@ impl Browser {
             let before = self.tabs.get(ix).map(|tab| tab.id);
             self.tab_widths.closed(tab.id, width + TAB_GAP, before, now);
         }
-        if let Some(url) = tab.url(cx).filter(|url| !url.is_empty()) {
+        if let Some(url) = tab.url(cx).filter(|url| !url.is_empty() && !crate::client::is_dev_tools(url)) {
             if self.closed.len() == CLOSED_TABS_KEPT {
                 self.closed.remove(0);
             }
