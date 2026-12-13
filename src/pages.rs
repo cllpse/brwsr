@@ -123,7 +123,7 @@ wrap_scheme_handler_factory! {
         // Called on CEF's IO thread.
         fn create(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _scheme_name: Option<&CefString>,
             request: Option<&mut Request>,
@@ -249,7 +249,11 @@ wrap_scheme_handler_factory! {
                     match value("do").as_str() {
                         "set" => crate::keys::assign(&mut settings::lock(), &value("name"), &value("key")),
                         "reset" => crate::keys::reset(&mut settings::lock(), &value("name")),
-                        "record" => crate::keys::set_recording(value("on") == "1"),
+                        "record" => {
+                            if let Some(browser) = browser {
+                                crate::keys::set_recording(browser.identifier(), value("on") == "1");
+                            }
+                        }
                         _ => {}
                     }
                     ("text/plain", "ok".into())
@@ -1364,6 +1368,8 @@ for (const button of document.querySelectorAll('button.reset-key')) {
 }
 window.addEventListener('blur', () => { if (recording) location.reload(); });
 window.addEventListener('pagehide', () => { if (recording) navigator.sendBeacon('keys?do=record&on=0'); });
+// Not taking keys, whatever this tab's page was doing before it loaded.
+keysPost([['do', 'record'], ['on', '0']]);
 update();
 "#;
 

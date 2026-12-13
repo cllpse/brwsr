@@ -25,6 +25,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 - A key taken from a shortcut in Settings stops running it at once, rather than at the next start.
 - A site with ad blocking turned off is left alone from the moment it's opened, not only once it has loaded.
 - Typing in the Smart Search field is quick again with a long history.
+- Closing or leaving the settings page while it waits for a shortcut's new keys no longer leaves the keys stuck on later settings pages.
 
 ## 0.16.9 (12 December 2026)
 

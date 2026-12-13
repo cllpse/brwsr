@@ -2120,8 +2120,11 @@ impl Browser {
         // The settings page takes a shortcut's new keys: they go to it
         // alone (Chromium gets them from the compositor), not to the
         // shortcuts they'd run.
-        if crate::keys::recording()
-            && self.active_view().is_some_and(|view| view.read(cx).url().starts_with(pages::SETTINGS_URL))
+        if let Some(browser) = crate::keys::recording()
+            && self.active_view().is_some_and(|view| {
+                let view = view.read(cx);
+                view.browser_id() == Some(browser) && view.url().starts_with(pages::SETTINGS_URL)
+            })
         {
             cx.stop_propagation();
             return;

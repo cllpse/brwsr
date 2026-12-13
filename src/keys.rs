@@ -12,7 +12,7 @@
 //! While the settings page takes a shortcut's new keys, they go to the page
 //! alone, not to the shortcuts they'd run (`recording`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 /// A shortcut: its name in `settings.json`, what the settings page calls
 /// it, and its default keys, in GPUI's notation.
@@ -135,16 +135,24 @@ pub fn label(key: &str) -> String {
         .join("+")
 }
 
-/// Set while the settings page takes a shortcut's new keys.
-static RECORDING: AtomicBool = AtomicBool::new(false);
+/// The browser whose settings page takes a shortcut's new keys, by CEF's id
+/// (from 1), or 0. Kept by browser, so a tab closed while it took them, which
+/// can't say it stopped, holds no other settings page's keys back; and its
+/// page, loading anew, says it isn't taking them.
+static RECORDING: AtomicI32 = AtomicI32::new(0);
 
-pub fn set_recording(on: bool) {
-    RECORDING.store(on, Ordering::Relaxed);
+/// `browser`'s settings page starts or stops taking a shortcut's keys.
+pub fn set_recording(browser: i32, on: bool) {
+    if on {
+        RECORDING.store(browser, Ordering::Relaxed);
+    } else {
+        let _ = RECORDING.compare_exchange(browser, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
 }
 
-/// Whether keys go to the settings page alone, not to the shortcuts.
-pub fn recording() -> bool {
-    RECORDING.load(Ordering::Relaxed)
+/// The browser whose settings page keys go to alone, not to the shortcuts.
+pub fn recording() -> Option<i32> {
+    Some(RECORDING.load(Ordering::Relaxed)).filter(|&browser| browser != 0)
 }
 
 #[cfg(test)]
