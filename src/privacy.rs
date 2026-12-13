@@ -252,15 +252,14 @@ pub fn mark(request: &mut Request) {
     request.set_header_by_name(Some(&"Sec-GPC".into()), Some(&"1".into()), 1);
 }
 
-/// Tells a frame that starts loading about Global Privacy Control, as
-/// Firefox and Brave do: `navigator.globalPrivacyControl` is true.
-pub fn on_load_start(frame: &mut Frame) {
-    if !gpc() {
-        return;
-    }
-    let script = "Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', \
-                  { get: () => true, configurable: true, enumerable: true });";
-    frame.execute_java_script(Some(&script.into()), None, 0);
+/// The script that tells a frame starting to load about Global Privacy
+/// Control, as Firefox and Brave do: `navigator.globalPrivacyControl` is
+/// true. For `client::LoadScripts`.
+pub fn load_script() -> Option<&'static str> {
+    gpc().then_some(
+        "Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', \
+         { get: () => true, configurable: true, enumerable: true });",
+    )
 }
 
 #[cfg(test)]

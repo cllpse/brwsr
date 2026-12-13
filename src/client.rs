@@ -87,28 +87,33 @@ pub fn set_dodge(band: Option<[f32; 3]>) {
 /// pages in (right-clicks made no popup surface), and brwsr's menu has none
 /// of their items. DevTools takes the right-click, so brwsr's menu doesn't
 /// show over them. Pages don't run it.
-fn dev_tools_menus(frame: &Frame) {
-    let url = CefString::from(&frame.url()).to_string();
-    if !is_dev_tools(&url) {
-        return;
-    }
+fn dev_tools_menus(url: &str) -> Option<&'static str> {
     // By its full address: a script run this way has no base address.
-    let script = "import('devtools://devtools/bundled/ui/legacy/legacy.js').then(UI => { UI.ContextMenu.ContextMenu.useSoftMenu = true; })";
-    frame.execute_java_script(Some(&script.into()), Some(&url.as_str().into()), 0);
+    is_dev_tools(url).then_some(
+        "import('devtools://devtools/bundled/ui/legacy/legacy.js').then(UI => { UI.ContextMenu.ContextMenu.useSoftMenu = true; })",
+    )
 }
 
 /// Starts the dodge script in `frame`, or moves its band; with `None`, ends
-/// it. For pages on the web only, as the sound watcher.
+/// it.
 fn run_dodge_script(frame: &Frame, band: Option<[f32; 3]>) {
     let url = CefString::from(&frame.url()).to_string();
-    if !(url.starts_with("http:") || url.starts_with("https:") || url.starts_with("file:")) {
-        return;
+    if let Some(script) = dodge_script(&url, band) {
+        frame.execute_java_script(Some(&script.as_str().into()), Some(&url.as_str().into()), 0);
     }
-    let script = match band {
+}
+
+/// The script that starts the dodge script in a page at `url`, or moves its
+/// band, or with `None` ends it. For pages on the web only, as the sound
+/// watcher.
+fn dodge_script(url: &str, band: Option<[f32; 3]>) -> Option<String> {
+    if !(url.starts_with("http:") || url.starts_with("https:") || url.starts_with("file:")) {
+        return None;
+    }
+    Some(match band {
         Some([side, bottom, height]) => crate::floating::dodge_script(side, bottom, height),
         None => crate::floating::stop_script(),
-    };
-    frame.execute_java_script(Some(&script.as_str().into()), Some(&url.as_str().into()), 0);
+    })
 }
 
 /// Has pages' main frames make room at their top for the toolbar (`room`
@@ -136,14 +141,42 @@ pub fn set_room(room: Option<[f32; 2]>) {
 /// own, which would start under the toolbar too.
 fn run_room_script(frame: &Frame, room: Option<[f32; 2]>) {
     let url = CefString::from(&frame.url()).to_string();
-    if !["http:", "https:", "file:", "brwsr:"].iter().any(|scheme| url.starts_with(scheme)) {
-        return;
+    if let Some(script) = room_script(&url, room) {
+        frame.execute_java_script(Some(&script.as_str().into()), Some(&url.as_str().into()), 0);
     }
-    let script = match room {
+}
+
+fn room_script(url: &str, room: Option<[f32; 2]>) -> Option<String> {
+    if !["http:", "https:", "file:", "brwsr:"].iter().any(|scheme| url.starts_with(scheme)) {
+        return None;
+    }
+    Some(match room {
         Some([room, side]) => crate::top::room_script(room, side),
         None => crate::top::stop_script(),
-    };
-    frame.execute_java_script(Some(&script.as_str().into()), Some(&url.as_str().into()), 0);
+    })
+}
+
+/// The scripts brwsr runs in a frame that starts loading, run as one: each
+/// on its own was a message to the frame's renderer, and a script for it to
+/// compile, up to seven per main frame and four per ad or embed frame. In
+/// a block each, so one that throws doesn't stop the rest.
+#[derive(Default)]
+struct LoadScripts(String);
+
+impl LoadScripts {
+    fn add(&mut self, script: Option<impl AsRef<str>>) {
+        if let Some(script) = script {
+            self.0.push_str("try {\n");
+            self.0.push_str(script.as_ref());
+            self.0.push_str("\n} catch (_) {}\n");
+        }
+    }
+
+    fn run(self, frame: &Frame, url: &str) {
+        if !self.0.is_empty() {
+            frame.execute_java_script(Some(&self.0.as_str().into()), Some(&url.into()), 0);
+        }
+    }
 }
 
 /// Tells pages whether to prefer dark colors (`prefers-color-scheme`):
@@ -597,26 +630,23 @@ wrap_load_handler! {
             _transition_type: TransitionType,
         ) {
             if let Some(frame) = frame {
-                crate::adblock::on_load_start(frame);
-                crate::privacy::on_load_start(frame);
-                crate::audio::on_load_start(frame);
-                crate::video::on_load_start(frame);
-                let id = CefString::from(&frame.identifier()).to_string();
+                let url = CefString::from(&frame.url()).to_string();
                 let main = frame.is_main() != 0;
+                let mut scripts = LoadScripts::default();
+                scripts.add(crate::adblock::load_script(frame, &url));
+                scripts.add(crate::privacy::load_script());
+                scripts.add(crate::audio::load_script(frame, &url));
+                scripts.add(crate::video::load_script(frame, &url));
                 if main {
                     self.handlers.shared.loaded.store(true, Ordering::Relaxed);
+                    let dodge = DODGE.lock().ok().and_then(|dodge| *dodge);
+                    scripts.add(dodge.and_then(|band| dodge_script(&url, Some(band))));
+                    let room = ROOM.lock().ok().and_then(|room| *room);
+                    scripts.add(room.and_then(|room| room_script(&url, Some(room))));
+                    scripts.add(dev_tools_menus(&url));
                 }
-                let dodge = DODGE.lock().ok().and_then(|dodge| *dodge);
-                if main && dodge.is_some() {
-                    run_dodge_script(frame, dodge);
-                }
-                let room = ROOM.lock().ok().and_then(|room| *room);
-                if main && room.is_some() {
-                    run_room_script(frame, room);
-                }
-                if main {
-                    dev_tools_menus(frame);
-                }
+                scripts.run(frame, &url);
+                let id = CefString::from(&frame.identifier()).to_string();
                 self.handlers.send(move |state| {
                     let was = (state.audible.any(), state.video.any());
                     state.audible.loading(&id, main);

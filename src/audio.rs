@@ -117,19 +117,17 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, linger) => {
   });
 }"#;
 
-/// Starts watching for sound in the document `frame` started loading.
-/// Call from `on_load_start`.
-pub fn on_load_start(frame: &mut Frame) {
-    let url = CefString::from(&frame.url()).to_string();
+/// The script that watches for sound in the document `frame` started
+/// loading, at `url`. For `client::LoadScripts`.
+pub fn load_script(frame: &Frame, url: &str) -> Option<String> {
     if !(url.starts_with("http:") || url.starts_with("https:") || url.starts_with("file:")) {
-        return;
+        return None;
     }
-    let script = format!(
+    Some(format!(
         "({PAGE_SCRIPT})({}, {}, {LINGER});",
         json(MARKER),
         json(CefString::from(&frame.identifier()).to_string()),
-    );
-    frame.execute_java_script(Some(&script.as_str().into()), Some(&url.as_str().into()), 0);
+    ))
 }
 
 /// A frame's report, if `message` is one: the frame, and whether it's

@@ -728,25 +728,22 @@ fn resources(blocker: &Blocker, url: &str, generic_hiding: bool) -> (UrlSpecific
     (resources, generic)
 }
 
-/// Hides what the lists say to on the page `frame` started loading. Call
-/// from `on_load_start`.
-pub fn on_load_start(frame: &mut Frame) {
-    let Some(engine) = engine() else {
-        return;
-    };
-    let url = string(&frame.url());
-    if !is_web(&url) {
-        return;
+/// The script that hides what the lists say to on the page `frame` started
+/// loading, at `url`. For `client::LoadScripts`.
+pub fn load_script(frame: &mut Frame, url: &str) -> Option<String> {
+    let engine = engine()?;
+    if !is_web(url) {
+        return None;
     }
     // The tab's page, which a frame inside it counts as, as its requests do.
     let page = frame
         .browser()
         .and_then(|browser| browser.main_frame())
-        .map_or_else(|| url.clone(), |main| string(&main.url()));
+        .map_or_else(|| url.to_string(), |main| string(&main.url()));
     if skipped(&page) {
-        return;
+        return None;
     }
-    let (resources, generic) = resources(&engine, &url, settings::live(Toggle::GenericHiding));
+    let (resources, generic) = resources(&engine, url, settings::live(Toggle::GenericHiding));
     let (css, actions) = page_rules(&resources);
     let mut script = resources.injected_script;
     if !css.is_empty() || !actions.is_empty() || generic {
@@ -762,9 +759,7 @@ pub fn on_load_start(frame: &mut Frame) {
             json(&css),
         );
     }
-    if !script.is_empty() {
-        frame.execute_java_script(Some(&script.as_str().into()), Some(&url.as_str().into()), 0);
-    }
+    (!script.is_empty()).then_some(script)
 }
 
 /// Answers the page script: hides the elements generic rules name, among
