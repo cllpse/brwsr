@@ -21,6 +21,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 - History keeps a page for 90 days after its last visit.
 - **Settings, regrouped**: Toolbar, Search, Privacy, Tabs, Pages, Keys and Extensions, in a column of rounded tables with quieter descriptions, the keywords in a grid, and an "On restart" tag on the settings that wait for one.
 - The history, bookmarks, downloads and settings pages' buttons are pills in the theme's colors: green for the main action, red for removing, gray for the rest.
+- Other sites can no longer tell which sites are in your history from the new tab page's favicons.
 
 ## 0.16.9 (12 December 2026)
 

@@ -144,8 +144,10 @@ wrap_scheme_handler_factory! {
             };
             let ids = || -> Vec<u64> { values("id").iter().filter_map(|id| id.parse().ok()).collect() };
             let value = |name: &str| values(name).into_iter().next().unwrap_or_default();
-            // A site's favicon, for the new tab page.
-            if (page.as_str(), url.path()) == ("newtab", "/favicon") {
+            // A site's favicon, for the new tab page alone: whether one
+            // loads tells whether history or bookmarks have the site, so
+            // another site's page mustn't ask.
+            if own && (page.as_str(), url.path()) == ("newtab", "/favicon") {
                 let mut bytes = crate::favicons::png(&value("host"))?;
                 let stream = stream_reader_create_for_data(bytes.as_mut_ptr(), bytes.len())?;
                 return Some(StreamResourceHandler::new_with_stream("image/png".into(), stream));
