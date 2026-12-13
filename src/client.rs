@@ -81,6 +81,22 @@ pub fn set_dodge(band: Option<[f32; 3]>) {
     });
 }
 
+/// Has DevTools, loading in `frame`, show its own menus (Edit as HTML, Copy
+/// selector, ...) in its page, as it does when hosted in a tab: it asks
+/// Chromium for native ones, which CEF can't show in the window brwsr embeds
+/// pages in (right-clicks made no popup surface), and brwsr's menu has none
+/// of their items. DevTools takes the right-click, so brwsr's menu doesn't
+/// show over them. Pages don't run it.
+fn dev_tools_menus(frame: &Frame) {
+    let url = CefString::from(&frame.url()).to_string();
+    if !is_dev_tools(&url) {
+        return;
+    }
+    // By its full address: a script run this way has no base address.
+    let script = "import('devtools://devtools/bundled/ui/legacy/legacy.js').then(UI => { UI.ContextMenu.ContextMenu.useSoftMenu = true; })";
+    frame.execute_java_script(Some(&script.into()), Some(&url.as_str().into()), 0);
+}
+
 /// Starts the dodge script in `frame`, or moves its band; with `None`, ends
 /// it. For pages on the web only, as the sound watcher.
 fn run_dodge_script(frame: &Frame, band: Option<[f32; 3]>) {
@@ -597,6 +613,9 @@ wrap_load_handler! {
                 let room = ROOM.lock().ok().and_then(|room| *room);
                 if main && room.is_some() {
                     run_room_script(frame, room);
+                }
+                if main {
+                    dev_tools_menus(frame);
                 }
                 self.handlers.send(move |state| {
                     let was = (state.audible.any(), state.video.any());

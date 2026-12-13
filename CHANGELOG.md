@@ -30,7 +30,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 - **Bookmarks from incognito are kept**: a page bookmarked in an incognito window used to lose its bookmark when the window closed. Now it's saved, and shows in ordinary windows at once.
 - **No settings in incognito**: an incognito window uses your settings as they were when it opened, and has no settings button or page. Turning ad blocking off for a site there lasts until incognito closes. A change made in the ordinary window reaches incognito once all its windows are closed and one is opened again.
 - An added search engine whose keyword has a quote or angle bracket no longer breaks the settings page.
-- **Developer tools**: Ctrl+Shift+I or F12 opens DevTools for the page in a tab after it, and closes them again; **Inspect**, last in a page's right-click menu, opens them on what's under the pointer. The keys can be changed in Settings.
+- **Developer tools**: Ctrl+Shift+I or F12 opens DevTools for the page in a tab after it, and closes them again; **Inspect**, last in a page's right-click menu, opens them on what's under the pointer. Right-click in DevTools shows its own menus, with Edit as HTML, Copy selector and the rest. The keys can be changed in Settings.
 
 ## 0.16.9 (12 December 2026)
 
