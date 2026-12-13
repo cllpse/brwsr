@@ -570,6 +570,7 @@ impl WebView {
         };
         if changed {
             self.update_favicon();
+            self.keep_favicon();
             cx.notify();
             cx.emit(WebViewEvent::Changed);
         }
@@ -596,6 +597,22 @@ impl WebView {
                 page_at: request.position,
                 frame: request.frame,
             }));
+        }
+    }
+
+    /// Gives the page's favicon to the profile's, for suggestions (see
+    /// `favicons.rs`), as the page changes. Looked for in each tab as the
+    /// toolbar was drawn before, parsing each tab's address each time.
+    fn keep_favicon(&self) {
+        let Some((_, favicon)) = &self.favicon else { return };
+        let state = self.state.borrow();
+        if let Some(host) = url::Url::parse(&state.url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .and_then(|url| url.host_str().map(str::to_string))
+        {
+            drop(state);
+            crate::favicons::lock().seen(&host, favicon);
         }
     }
 

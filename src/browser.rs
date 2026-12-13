@@ -3270,21 +3270,6 @@ impl Render for Browser {
             self.parked
                 .retain(|view| view.read(cx).browser_id().is_some_and(|id| downloads.going_in(id)));
         }
-        // The tabs' favicons, for suggestions (see `favicons.rs`).
-        let mut favicons = favicons::lock();
-        for tab in &self.tabs {
-            let Some(view) = &tab.view else { continue };
-            let view = view.read(cx);
-            if let Some(favicon) = view.favicon()
-                && let Some(host) = Url::parse(&view.url())
-                    .ok()
-                    .filter(|url| matches!(url.scheme(), "http" | "https"))
-                    .and_then(|url| url.host_str().map(str::to_string))
-            {
-                favicons.seen(&host, &favicon);
-            }
-        }
-        drop(favicons);
         let (can_go_back, can_go_forward, loading) = self
             .active_view()
             .map(|view| {
