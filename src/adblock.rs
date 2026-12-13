@@ -444,8 +444,10 @@ wrap_request_context_handler! {
                 .unwrap_or_default();
             let source = if kind.is_none() { url.clone() } else { page.clone() };
             let method = string(&request.method()).to_ascii_lowercase();
+            // A navigation's site is where it goes: `page` is still the
+            // one it leaves.
             let verdict = match engine() {
-                Some(engine) if !skipped(&page) => verdict(&engine, &url, &source, kind, &method),
+                Some(engine) if !skipped(&source) => verdict(&engine, &url, &source, kind, &method),
                 _ => Verdict::Allow,
             };
             let gpc = crate::privacy::gpc();
