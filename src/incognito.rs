@@ -12,12 +12,15 @@
 //! those of one profile, as each profile has a root of its own.
 //!
 //! Nothing it browses is saved: no history, session, favicons, downloads
-//! list or performance log, and it has no bookmarks to add (the button, key
-//! and page are gone), and Proton Pass isn't loaded, as Chrome runs no
+//! list or performance log, and Proton Pass isn't loaded, as Chrome runs no
 //! extension in incognito unless asked. It reads what an ordinary brwsr saved:
 //! history and bookmarks for suggestions, the ad block lists, and the
-//! settings as they were when it started. It has no settings of its own to
-//! change: no settings button or page, nor the site's ad block button.
+//! settings as they were when it started. It has no settings button or page;
+//! the site's ad block button works, until it quits.
+//!
+//! Bookmarks are the exception: one added or removed here is saved, as
+//! Chrome does, and both processes read `bookmarks.json` again before they
+//! change it (see `library::lock`).
 
 use std::{
     path::{Path, PathBuf},

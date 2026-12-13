@@ -469,7 +469,8 @@ static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
     let settings = Settings {
         saved: crate::library::read(FILE),
         // Incognito reads them as they were when it started, and has no
-        // settings page to change them.
+        // settings page; what its site's ad block button changes lasts
+        // until it quits (see `save`).
         persist: !crate::incognito::on(),
     };
     settings.publish();
@@ -782,10 +783,14 @@ impl Settings {
         self.save();
     }
 
+    /// Saves a change, and has it take effect. Incognito's takes effect
+    /// without being saved; tests' does neither.
     fn save(&self) {
-        if self.persist {
+        if self.persist || crate::incognito::on() {
             self.publish();
-            crate::library::write(FILE, &self.saved);
+            if self.persist {
+                crate::library::write(FILE, &self.saved);
+            }
             crate::toolbar::changed();
         }
     }

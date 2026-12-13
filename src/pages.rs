@@ -172,10 +172,6 @@ wrap_scheme_handler_factory! {
                     page_html("Settings", r#"<p class="empty">Settings aren't available in incognito.</p>"#, None),
                 ),
                 ("history", "/") => ("text/html", history_page(&library::lock())),
-                ("bookmarks", "/") if crate::incognito::on() => (
-                    "text/html",
-                    page_html("Bookmarks", r#"<p class="empty">Bookmarks aren't available in incognito.</p>"#, None),
-                ),
                 ("bookmarks", "/") => ("text/html", bookmarks_page(&library::lock())),
                 ("downloads", "/") => {
                     let mut list = downloads::lock();
@@ -187,7 +183,7 @@ wrap_scheme_handler_factory! {
                     library::lock().remove_history(&values("url"));
                     ("text/plain", "ok".into())
                 }
-                ("bookmarks", "/delete") if post && !crate::incognito::on() => {
+                ("bookmarks", "/delete") if post => {
                     library::lock().remove_bookmarks(&values("url"));
                     ("text/plain", "ok".into())
                 }

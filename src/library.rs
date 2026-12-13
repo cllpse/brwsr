@@ -58,25 +58,42 @@ pub struct Library {
     pub history: Vec<Visited>,
     /// The oldest first.
     pub bookmarks: Vec<Bookmark>,
-    /// Whether changes are saved (not in tests).
+    /// Whether history's changes are saved (not in tests, nor incognito).
     persist: bool,
+    /// Whether bookmarks' changes are saved (not in tests), and the time of
+    /// their file as last read or saved here.
+    keep_bookmarks: bool,
+    bookmarks_time: Option<SystemTime>,
 }
 
 static LIBRARY: LazyLock<Mutex<Library>> = LazyLock::new(|| {
     let mut library = Library {
         history: read(HISTORY_FILE),
-        bookmarks: read(BOOKMARKS_FILE),
-        // Incognito reads them, for suggestions, but saves nothing: what it
-        // adds lasts until it quits (see incognito.rs).
+        bookmarks: Vec::new(),
+        // Incognito reads history, for suggestions, but saves none (see
+        // incognito.rs). Its bookmarks are saved, as Chrome's are.
         persist: !crate::incognito::on(),
+        keep_bookmarks: true,
+        bookmarks_time: None,
     };
+    library.refresh_bookmarks();
     library.expire(now());
     Mutex::new(library)
 });
 
-/// History and bookmarks, loaded on first use.
+/// History and bookmarks, loaded on first use, with bookmarks read again if
+/// the other brwsr saved them since (an ordinary and an incognito brwsr run
+/// side by side, and either may add or remove one): so the star and the
+/// bookmarks page show them, and a change here starts from them rather than
+/// saving them away. Looking at the file's time takes a few microseconds.
 pub fn lock() -> MutexGuard<'static, Library> {
-    LIBRARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    let mut library = LIBRARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    library.refresh_bookmarks();
+    library
+}
+
+fn file_time(name: &str) -> Option<SystemTime> {
+    fs::metadata(path(name)).and_then(|file| file.modified()).ok()
 }
 
 impl Library {
@@ -194,9 +211,23 @@ impl Library {
         }
     }
 
-    fn save_bookmarks(&self) {
-        if self.persist {
+    fn save_bookmarks(&mut self) {
+        if self.keep_bookmarks {
             write(BOOKMARKS_FILE, &self.bookmarks);
+            self.bookmarks_time = file_time(BOOKMARKS_FILE);
+        }
+    }
+
+    /// Reads the bookmarks again where their file's time isn't the one last
+    /// read or saved here (see `lock`).
+    fn refresh_bookmarks(&mut self) {
+        if !self.keep_bookmarks {
+            return;
+        }
+        let time = file_time(BOOKMARKS_FILE);
+        if time != self.bookmarks_time {
+            self.bookmarks_time = time;
+            self.bookmarks = read(BOOKMARKS_FILE);
         }
     }
 }
@@ -246,6 +277,8 @@ impl Library {
             history: Vec::new(),
             bookmarks: Vec::new(),
             persist: false,
+            keep_bookmarks: false,
+            bookmarks_time: None,
         }
     }
 }
