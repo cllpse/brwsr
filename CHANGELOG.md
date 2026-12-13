@@ -4,6 +4,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 ## Unreleased
 
+- **No white flash under a dark theme**: a tab opening or waking from sleep shows the theme's background until its page draws, rather than white.
 - Keep the floating bottom toolbar visible after refocusing when a page would push it offscreen.
 - **Search engines**: DuckDuckGo is the default, and Google is built in. Add any engine in Settings with a name, a keyword and its address.
 - **Keywords** search another engine once: `w Copenhagen` or `Copenhagen !w` searches Wikipedia, `g` Google, `gh` GitHub, `aw` the Arch Wiki, and 25 more, listed in Settings.

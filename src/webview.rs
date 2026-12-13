@@ -597,10 +597,17 @@ impl Render for WebView {
         let host = self.host();
         // Until Chromium puts the page's first frame on screen, its
         // subsurface is empty and the window is transparent under it: white
-        // there, as Chrome's page area is before a page paints. Not after,
-        // so that the desktop's blur shows through the page in an unfocused
-        // window, as through other windows.
+        // there under a light theme, as Chrome's page area is before a page
+        // paints, and the theme's background under a dark one, so a tab
+        // opening or waking doesn't flash white. Not after, so that the
+        // desktop's blur shows through the page in an unfocused window, as
+        // through other windows.
         let drawn = self.state.borrow().drawn;
+        let blank = if crate::client::theme_is_dark() {
+            cx.global::<crate::theme::Look>().bar
+        } else {
+            gpui_kit::white()
+        };
 
         // The compositor gives Chromium the page's input itself. GPUI gets
         // the pointer's too, as events of its own (see
@@ -610,7 +617,7 @@ impl Render for WebView {
             .id("webview")
             .size_full()
             .overflow_hidden()
-            .when(!drawn, |this| this.bg(gpui_kit::white()))
+            .when(!drawn, |this| this.bg(blank))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .child(
