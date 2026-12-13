@@ -41,11 +41,14 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, linger) => {
     ? (m.srcObject.getAudioTracks?.() ?? []).some((t) => t.enabled && t.readyState === 'live')
     : m.webkitAudioDecodedByteCount > 0;
   const playing = (m) => !m.paused && !m.ended && !m.muted && m.volume > 0;
+  // One buffer for every analyser's samples, rather than one each check.
+  let samples = null;
   const loud = (context, analyser) => {
     if (context.state !== 'running') return false;
-    const samples = new Float32Array(analyser.fftSize);
+    if (samples?.length !== analyser.fftSize) samples = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(samples);
-    return samples.some((s) => Math.abs(s) > 1e-4);
+    for (let i = 0; i < samples.length; i++) if (Math.abs(samples[i]) > 1e-4) return true;
+    return false;
   };
 
   const check = () => {
