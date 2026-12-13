@@ -14,11 +14,11 @@
 # release's .tar.bz2 below (see AGENTS.md).
 set -euo pipefail
 cd "$(dirname "$0")"
-version=158.0.6+g23f1736+chromium-158.0.8127.89
+version=158.0.7+g8900448+chromium-158.0.8127.108
 # The variant's release has a tag of its own, and an archive of the same
 # name as the plain codec build's.
 tag=$version-embedded
-sha256=848dbc76d4db6453159449d8ba66fb2f698ec874b357b0ce005ac639c76dda08
+sha256=1529220e1f928dbd1cdf38c88147bfca7d5b90b75330bfadea9423caec64120b
 
 # The official archive has the same name, so the hash tells them apart.
 grep -qs "\"sha256\": \"$sha256\"" .cef/archive.json && exit 0
