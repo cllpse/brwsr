@@ -38,6 +38,11 @@ const BOOKMARKS_FILE: &str = "bookmarks.json";
 /// 2026-12-13), on a thread of its own rather than GPUI's.
 const SAVE_HISTORY_AFTER: Duration = Duration::from_secs(1);
 
+/// How often `lock` looks whether the other brwsr saved the bookmarks; a
+/// change here always looks first. Each look takes a few microseconds, and
+/// the toolbar takes the lock for its bookmark button each time it's drawn.
+const LOOK_AT_BOOKMARKS_EVERY: Duration = Duration::from_millis(250);
+
 /// A page in history, once per URL.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Visited {
@@ -72,9 +77,10 @@ pub struct Library {
     /// Whether history's changes are saved (not in tests, nor incognito).
     persist: bool,
     /// Whether bookmarks' changes are saved (not in tests), and the time of
-    /// their file as last read or saved here.
+    /// their file as last read or saved here, and when that was looked at.
     keep_bookmarks: bool,
     bookmarks_time: Option<SystemTime>,
+    bookmarks_looked: Option<Instant>,
 }
 
 static LIBRARY: LazyLock<Mutex<Library>> = LazyLock::new(|| {
@@ -86,6 +92,7 @@ static LIBRARY: LazyLock<Mutex<Library>> = LazyLock::new(|| {
         persist: !crate::incognito::on(),
         keep_bookmarks: true,
         bookmarks_time: None,
+        bookmarks_looked: None,
     };
     library.refresh_bookmarks();
     library.expire(now());
@@ -95,11 +102,14 @@ static LIBRARY: LazyLock<Mutex<Library>> = LazyLock::new(|| {
 /// History and bookmarks, loaded on first use, with bookmarks read again if
 /// the other brwsr saved them since (an ordinary and an incognito brwsr run
 /// side by side, and either may add or remove one): so the star and the
-/// bookmarks page show them, and a change here starts from them rather than
-/// saving them away. Looking at the file's time takes a few microseconds.
+/// bookmarks page show them. Looked for at most every
+/// `LOOK_AT_BOOKMARKS_EVERY`, and before every change to them, so a change
+/// here starts from them rather than saving them away.
 pub fn lock() -> MutexGuard<'static, Library> {
     let mut library = LIBRARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    library.refresh_bookmarks();
+    if library.bookmarks_looked.is_none_or(|looked| looked.elapsed() >= LOOK_AT_BOOKMARKS_EVERY) {
+        library.refresh_bookmarks();
+    }
     library
 }
 
@@ -213,6 +223,7 @@ impl Library {
 
     /// Bookmarks `url`, or removes its bookmark.
     pub fn toggle_bookmark(&mut self, url: &str, title: &str) {
+        self.refresh_bookmarks();
         match self.bookmarks.iter().position(|bookmark| bookmark.url == url) {
             Some(ix) => {
                 self.bookmarks.remove(ix);
@@ -233,6 +244,7 @@ impl Library {
     }
 
     pub fn remove_bookmarks(&mut self, urls: &[String]) {
+        self.refresh_bookmarks();
         self.bookmarks.retain(|bookmark| !urls.contains(&bookmark.url));
         self.save_bookmarks();
         self.prune_favicons();
@@ -287,6 +299,7 @@ impl Library {
         if !self.keep_bookmarks {
             return;
         }
+        self.bookmarks_looked = Some(Instant::now());
         let time = file_time(BOOKMARKS_FILE);
         if time != self.bookmarks_time {
             self.bookmarks_time = time;
@@ -346,6 +359,7 @@ impl Library {
             persist: false,
             keep_bookmarks: false,
             bookmarks_time: None,
+            bookmarks_looked: None,
         }
     }
 }
