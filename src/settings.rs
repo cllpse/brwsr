@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{
     LazyLock, Mutex, MutexGuard, RwLock,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
+use std::time::SystemTime;
 
 const FILE: &str = "settings.json";
 
@@ -466,6 +467,8 @@ pub struct Settings {
 }
 
 static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
+    // Before reading: a change saved in between is read again.
+    *seen() = file_time();
     let settings = Settings {
         saved: crate::library::read(FILE),
         persist: true,
@@ -477,32 +480,32 @@ static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
 /// How often `watch` looks for changes another brwsr saved.
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The settings file's time as last read or saved here (see `lock`).
+static SEEN: Mutex<Option<SystemTime>> = Mutex::new(None);
+
+/// Read anew by `lock`, and the windows not yet told (see `watch`).
+static UNANNOUNCED: AtomicBool = AtomicBool::new(false);
+
+fn seen() -> MutexGuard<'static, Option<SystemTime>> {
+    SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn file_time() -> Option<SystemTime> {
+    let path = crate::cef_app::data_dir().join(FILE);
+    std::fs::metadata(path).and_then(|file| file.modified()).ok()
+}
+
 /// Follows changes to the settings that another brwsr saves: an ordinary
 /// brwsr and an incognito one run side by side and share them (see
-/// incognito.rs), and either's settings page may change them. The file's
-/// time is looked at each `WATCH_EVERY`; read anew when it changed, what
-/// differs replaces these settings, and the windows follow. A change saved
-/// here changes the time too, and reads the same.
+/// incognito.rs), and either's settings page may change them. Each
+/// `WATCH_EVERY` the settings are locked, which reads them anew if the
+/// file changed (see `lock`), and the windows follow what changed.
 pub fn watch() {
-    let path = crate::cef_app::data_dir().join(FILE);
-    let modified = move || std::fs::metadata(&path).and_then(|file| file.modified()).ok();
-    let spawned = std::thread::Builder::new().name("brwsr-settings".into()).spawn(move || {
-        let mut seen = modified();
-        loop {
-            std::thread::sleep(WATCH_EVERY);
-            let now = modified();
-            if now == seen {
-                continue;
-            }
-            seen = now;
-            let saved: Saved = crate::library::read(FILE);
-            let mut settings = lock();
-            if serde_json::to_vec(&saved).ok() != serde_json::to_vec(&settings.saved).ok() {
-                settings.saved = saved;
-                settings.publish();
-                drop(settings);
-                crate::toolbar::changed();
-            }
+    let spawned = std::thread::Builder::new().name("brwsr-settings".into()).spawn(|| loop {
+        std::thread::sleep(WATCH_EVERY);
+        drop(lock());
+        if UNANNOUNCED.swap(false, Ordering::Relaxed) {
+            crate::toolbar::changed();
         }
     });
     if let Err(error) = spawned {
@@ -510,9 +513,14 @@ pub fn watch() {
     }
 }
 
-/// The settings, loaded on first use.
+/// The settings, loaded on first use, and read anew if another brwsr saved
+/// them since: so a change starts from what the other saved rather than
+/// putting back what it changed, as each saves the settings whole. Looking
+/// at the file's time takes a few microseconds.
 pub fn lock() -> MutexGuard<'static, Settings> {
-    SETTINGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    let mut settings = SETTINGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    settings.refresh();
+    settings
 }
 
 impl Settings {
@@ -819,8 +827,30 @@ impl Settings {
     fn save(&self) {
         if self.persist {
             self.publish();
-            crate::library::write(FILE, &self.saved);
+            *seen() = crate::library::write(FILE, &self.saved);
             crate::toolbar::changed();
+        }
+    }
+
+    /// Reads the file anew where its time isn't the one last read or saved
+    /// here (see `lock`).
+    fn refresh(&mut self) {
+        if !self.persist {
+            return;
+        }
+        let now = file_time();
+        {
+            let mut seen = seen();
+            if *seen == now {
+                return;
+            }
+            *seen = now;
+        }
+        let saved: Saved = crate::library::read(FILE);
+        if serde_json::to_vec(&saved).ok() != serde_json::to_vec(&self.saved).ok() {
+            self.saved = saved;
+            self.publish();
+            UNANNOUNCED.store(true, Ordering::Relaxed);
         }
     }
 }

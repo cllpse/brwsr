@@ -27,6 +27,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 - Typing in the Smart Search field is quick again with a long history.
 - Closing or leaving the settings page while it waits for a shortcut's new keys no longer leaves the keys stuck on later settings pages.
 - Pressing Ctrl+Shift+N twice quickly no longer breaks the incognito window that was starting.
+- A setting changed in the incognito window is no longer undone by one changed in the ordinary window right after, nor the other way round.
 
 ## 0.16.9 (12 December 2026)
 

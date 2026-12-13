@@ -220,17 +220,25 @@ pub fn read<T: DeserializeOwned + Default>(name: &str) -> T {
     })
 }
 
-/// Saves `value` in `name` (in the data folder), replacing it whole.
-pub fn write<T: Serialize + ?Sized>(name: &str, value: &T) {
+/// Saves `value` in `name` (in the data folder), replacing it whole, and
+/// says when the file was changed, as its time reads. Written beside it
+/// under a name of this process's own, as an ordinary and an incognito
+/// brwsr both save the settings: through one name, one could move the other's
+/// file into place half written.
+pub fn write<T: Serialize + ?Sized>(name: &str, value: &T) -> Option<SystemTime> {
     let path = path(name);
-    let saving = path.with_extension("saving");
+    let saving = path.with_extension(format!("saving-{}", std::process::id()));
     let result = serde_json::to_vec(value)
         .map_err(|error| error.to_string())
         .and_then(|bytes| fs::write(&saving, bytes).map_err(|error| error.to_string()))
-        .and_then(|()| fs::rename(&saving, &path).map_err(|error| error.to_string()));
-    if let Err(error) = result {
+        // Renaming keeps the time.
+        .map(|()| fs::metadata(&saving).and_then(|file| file.modified()).ok())
+        .and_then(|time| fs::rename(&saving, &path).map(|()| time).map_err(|error| error.to_string()));
+    result.unwrap_or_else(|error| {
         eprintln!("brwsr: can't save {}: {error}", path.display());
-    }
+        let _ = fs::remove_file(&saving);
+        None
+    })
 }
 
 pub fn now() -> u64 {
