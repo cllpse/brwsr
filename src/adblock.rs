@@ -10,9 +10,12 @@
 //!   page's request as it goes out left some pages blank (YouTube videos
 //!   for a signed-in user, whose service worker handles their loads).
 //! - Elements: when a frame starts loading, a script hides what the lists
-//!   name for that site ([`on_load_start`]). It also reports the classes and
-//!   ids that appear on the page, through the console ([`on_console_message`]),
-//!   and hides those that generic rules name (`##.ad-banner`).
+//!   name for that site ([`on_load_start`]). With the lists' generic rules
+//!   on (`Toggle::GenericHiding`, off unless turned on), which name ads by
+//!   their look on any site, it hides what those name too, and reports the
+//!   classes and ids that appear on the page, through the console
+//!   ([`on_console_message`]), to hide those that generic rules name
+//!   (`##.ad-banner`).
 //!
 //! The lists are downloaded to `$XDG_CACHE_HOME/brwsr/adblock`, and again
 //! when they say they expire. The engine built from them is saved there too,
@@ -107,14 +110,40 @@ const DEFAULT_EXPIRY: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 const MARKER: &str = "\u{1}brwsr-adblock:";
 
 /// The engine in use; replaced whole when the lists change.
-static ENGINE: RwLock<Option<Arc<Engine>>> = RwLock::new(None);
+static ENGINE: RwLock<Option<Arc<Blocker>>> = RwLock::new(None);
+
+/// An engine, and the selectors of its generic hiding rules that aren't
+/// by class or id, which it gives every site that doesn't exempt itself
+/// (`UrlSpecificResources::hide_selectors`) and which are left out unless
+/// `Toggle::GenericHiding` is on. Those by class or id are found from the
+/// classes and ids a page reports (`on_console_message`).
+struct Blocker {
+    engine: Engine,
+    generic: HashSet<String>,
+}
+
+impl Blocker {
+    fn new(engine: Engine) -> Blocker {
+        // A site no list names, which gets only the generic rules.
+        let generic = engine.url_cosmetic_resources("https://generic.invalid/").hide_selectors;
+        Blocker { engine, generic }
+    }
+}
+
+impl std::ops::Deref for Blocker {
+    type Target = Engine;
+
+    fn deref(&self) -> &Engine {
+        &self.engine
+    }
+}
 
 /// The engine, while blocking is on.
-fn engine() -> Option<Arc<Engine>> {
+fn engine() -> Option<Arc<Blocker>> {
     installed().filter(|_| settings::live(Toggle::AdBlock))
 }
 
-fn installed() -> Option<Arc<Engine>> {
+fn installed() -> Option<Arc<Blocker>> {
     ENGINE.read().ok()?.clone()
 }
 
@@ -159,8 +188,9 @@ fn keep_up_to_date(dir: &Path) {
 }
 
 fn install(engine: Engine) {
+    let blocker = Arc::new(Blocker::new(engine));
     if let Ok(mut slot) = ENGINE.write() {
-        *slot = Some(Arc::new(engine));
+        *slot = Some(blocker);
     }
 }
 
@@ -660,6 +690,18 @@ fn skipped(page: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// What the lists say to do on `url`, and whether to look for what their
+/// generic rules name by class or id there: only with `generic_hiding`, and
+/// where the site doesn't exempt itself.
+fn resources(blocker: &Blocker, url: &str, generic_hiding: bool) -> (UrlSpecificResources, bool) {
+    let mut resources = blocker.url_cosmetic_resources(url);
+    let generic = !resources.generichide && generic_hiding;
+    if !resources.generichide && !generic {
+        resources.hide_selectors.retain(|selector| !blocker.generic.contains(selector));
+    }
+    (resources, generic)
+}
+
 /// Hides what the lists say to on the page `frame` started loading. Call
 /// from `on_load_start`.
 pub fn on_load_start(frame: &mut Frame) {
@@ -678,9 +720,8 @@ pub fn on_load_start(frame: &mut Frame) {
     if skipped(&page) {
         return;
     }
-    let resources = engine.url_cosmetic_resources(&url);
+    let (resources, generic) = resources(&engine, &url, settings::live(Toggle::GenericHiding));
     let (css, actions) = page_rules(&resources);
-    let generic = !resources.generichide;
     let mut script = resources.injected_script;
     if !css.is_empty() || !actions.is_empty() || generic {
         let id = string(&frame.identifier());
@@ -902,6 +943,27 @@ mod tests {
         );
         assert_eq!(generic, [".ADBox"]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn leaves_generic_rules_out_unless_asked() {
+        let blocker = super::Blocker::new(engine(
+            "##[id^=\"div-gpt-ad\"]\n##.ad-banner\nnews.example##.site-ad\nnews.example#@#.ad-banner\n",
+        ));
+        let selectors = |generic_hiding| {
+            let (resources, generic) = super::resources(&blocker, "https://news.example/", generic_hiding);
+            let mut selectors: Vec<_> = resources.hide_selectors.into_iter().collect();
+            selectors.sort();
+            (selectors, generic)
+        };
+        assert_eq!(selectors(false), (vec![".site-ad".to_string()], false));
+        assert_eq!(
+            selectors(true),
+            (vec![".site-ad".to_string(), "[id^=\"div-gpt-ad\"]".to_string()], true)
+        );
+        // A site's exception holds either way.
+        let (resources, _) = super::resources(&blocker, "https://news.example/", true);
+        assert!(blocker.hidden_class_id_selectors(["ad-banner"], [] as [&str; 0], &resources.exceptions).is_empty());
     }
 
     #[test]

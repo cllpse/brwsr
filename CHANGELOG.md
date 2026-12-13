@@ -2,6 +2,10 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
+## Unreleased
+
+- **Pages with many elements run faster.** The ad block lists' generic hiding rules, which name ads by their look on any site, are off unless turned on in Settings, as with uBlock Origin's "Ignore generic cosmetic filters": on a page that builds thousands of elements they added about half again to its time. Off, a blocked ad can leave an empty space where the site's own rules don't hide it.
+
 ## 0.16.10 (13 December 2026)
 
 - Chromium 158.0.8127.108, through CEF 158.0.7.

@@ -547,7 +547,14 @@ fn settings_page(settings: &Settings) -> String {
             [
                 toggles(
                     settings,
-                    &[Toggle::AdBlock, Toggle::StripAdCookies, Toggle::Gpc, Toggle::CleanLinks, Toggle::HttpsUpgrade],
+                    &[
+                        Toggle::AdBlock,
+                        Toggle::GenericHiding,
+                        Toggle::StripAdCookies,
+                        Toggle::Gpc,
+                        Toggle::CleanLinks,
+                        Toggle::HttpsUpgrade,
+                    ],
                 ),
                 part(
                     "Chromium's calls to Google",
@@ -620,6 +627,15 @@ fn toggles(settings: &Settings, list: &[Toggle]) -> String {
             Toggle::AdBlock => (
                 "Block ads and trackers",
                 "Blocks the requests and hides the elements that uBlock Origin's default filter lists name. Off, pages load everything they ask for: about 36% more requests on 26 sites.",
+            ),
+            // Off by default, as asked (2026-12-13): on a page that built
+            // thousands of elements (headless Chrome 159), The Verge's
+            // generic rules added 47% to its time, and finding which of
+            // them its classes and ids need another 9%. uBlock Origin has
+            // the same cost, and "Ignore generic cosmetic filters" for it.
+            Toggle::GenericHiding => (
+                "Generic hiding rules",
+                "Also hides what the lists' generic rules name on any site, such as an element whose id starts with div-gpt-ad. Off, as with uBlock Origin's \"Ignore generic cosmetic filters\", only the rules for the site you're on hide elements, so a blocked ad can leave an empty space. On, a page that builds many elements can take half again as long, where the lists don't exempt its site.",
             ),
             Toggle::StripAdCookies => (
                 "No cookies for ads on other sites",

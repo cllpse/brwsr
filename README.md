@@ -88,6 +88,7 @@ Besides the pages you open, brwsr connects to:
 - **Buttons**: hide any of back, forward, reload, new tab, downloads, bookmarks and history, and the tabs' close and bookmark buttons. The settings button always shows.
 - **Search engine**: DuckDuckGo, Google, or one you add with a name, a keyword and its address with `%s` for the search (a SearXNG instance, say). Keywords can be turned off.
 - **Privacy**: ad and tracker blocking, no cookies for ads on other sites, and Global Privacy Control, which change at once; and Chromium's calls to Google, which change when brwsr starts again. All on by default.
+- **Generic hiding rules** (off by default): the lists' rules that name ads by their look on any site also hide elements, as in uBlock Origin unless "Ignore generic cosmetic filters" is checked. Off, only the rules for the site you're on hide elements, and a page that builds many elements takes up to a third less time.
 - **Ad blocking off for a site**, from the toolbar's shield button.
 - **Secure connections first** (on by default): an `http://` address tries `https://` first, and falls back where the site has none. On restart.
 - **Clean addresses** (on by default).

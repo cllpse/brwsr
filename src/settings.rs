@@ -127,6 +127,10 @@ pub enum Toggle {
     Gpc,
     /// Ad and tracker blocking (see `adblock.rs`).
     AdBlock,
+    /// The lists' generic hiding rules applied too, which name ads by their
+    /// look on any site rather than on one (see `adblock.rs`). Off unless
+    /// turned on.
+    GenericHiding,
     /// A search engine's keyword before a search searches it once (see
     /// `engines.rs`).
     Keywords,
@@ -153,7 +157,7 @@ pub enum Toggle {
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 22] = [
+    pub const ALL: [Toggle; 23] = [
         Toggle::OnTop,
         Toggle::Shrink,
         Toggle::ProtonPass,
@@ -167,6 +171,7 @@ impl Toggle {
         Toggle::StripAdCookies,
         Toggle::Gpc,
         Toggle::AdBlock,
+        Toggle::GenericHiding,
         Toggle::Keywords,
         Toggle::Tooltips,
         Toggle::DarkPages,
@@ -200,7 +205,12 @@ impl Toggle {
     fn on_by_default(self) -> bool {
         !matches!(
             self,
-            Toggle::OnTop | Toggle::Shrink | Toggle::ProtonPass | Toggle::RestoreTabs | Toggle::DarkPages
+            Toggle::OnTop
+                | Toggle::Shrink
+                | Toggle::ProtonPass
+                | Toggle::RestoreTabs
+                | Toggle::DarkPages
+                | Toggle::GenericHiding
         )
     }
 
@@ -225,6 +235,7 @@ impl Toggle {
             Toggle::StripAdCookies => "strip-ad-cookies",
             Toggle::Gpc => "gpc",
             Toggle::AdBlock => "ad-block",
+            Toggle::GenericHiding => "generic-hiding",
             Toggle::Keywords => "keywords",
             Toggle::Tooltips => "tooltips",
             Toggle::DarkPages => "dark-pages",
@@ -914,6 +925,7 @@ mod tests {
             assert!(settings.is_on(toggle), "{toggle:?}");
         }
         assert!(settings.is_on(Toggle::Tooltips) && settings.is_on(Toggle::Keywords));
+        assert!(!settings.is_on(Toggle::GenericHiding));
         settings.set(Toggle::Gpc, false);
         settings.set(Toggle::Gpc, false);
         assert!(!settings.is_on(Toggle::Gpc));
