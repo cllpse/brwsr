@@ -3272,7 +3272,7 @@ impl Render for Browser {
             - 2. * toolbar_padding(floats)
             - toolbar::pill_width(left)
             - toolbar::pill_width(right)
-            - if left > 0 { 2. * PILL_GAP } else { PILL_GAP }
+            - PILL_GAP * ((left > 0) as u8 + (right > 0) as u8) as f32
             - 2. * TAB_INSET
             - if crate::incognito::on() { INCOGNITO_ROOM } else { 0. };
         let now = Instant::now();
@@ -3468,72 +3468,77 @@ impl Render for Browser {
                     )
                     .when(overflow > 0., |this| this.children(tab_fades(scroll, overflow, lead, &tab_look)))
             })
-            .child(
-                pill()
-                    .px(px(toolbar::PILL_PADDING))
-                    .gap(px(toolbar::PILL_PADDING))
-                    .when(shown.new_tab, |this| {
-                        this.child(icon_button("new-tab", Icon::NewTab, true, &look).on_click(
-                            cx.listener(|this, _, window, cx| this.open_tab(None, window, cx)),
-                        ))
-                    })
-                    .when(shown.dark_pages, |this| {
-                        let tint = shown.dark.then_some(look.accent);
-                        this.child(toolbar::tinted_icon_button("dark-pages", Icon::DarkPages, true, tint, &look).on_click(
-                            cx.listener(|_, _, _, cx| {
-                                crate::dark::toggle();
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .when(shown.ad_block_site, |this| {
-                        // The site in front's, where it's a site.
-                        let host = self
-                            .active_view()
-                            .and_then(|view| Url::parse(&view.read(cx).url()).ok())
-                            .filter(|url| matches!(url.scheme(), "http" | "https"))
-                            .and_then(|url| url.host_str().map(str::to_string));
-                        let skipped = host.as_deref().is_some_and(|host| settings::lock().skips_ad_block(host));
-                        let glyph = if skipped { Icon::AdBlockOff } else { Icon::AdBlock };
-                        this.child(icon_button("ad-block-site", glyph, host.is_some(), &look).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let Some(host) = &host else { return };
-                                settings::lock().set_ad_block_for(host, skipped);
-                                // The page again, with blocking as now set.
-                                this.with_active_view(cx, WebView::reload);
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .when(shown.downloads, |this| {
-                        let tint = shown.new_download.then_some(look.accent);
-                        this.child(toolbar::tinted_icon_button("downloads", Icon::Downloads, true, tint, &look).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.show_page(pages::DOWNLOADS_URL, window, cx)
-                            }),
-                        ))
-                    })
-                    .when(shown.bookmarks, |this| {
-                        this.child(icon_button("bookmarks", Icon::Bookmarks, true, &look).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.show_page(pages::BOOKMARKS_URL, window, cx)
-                            }),
-                        ))
-                    })
-                    .when(shown.history, |this| {
-                        this.child(icon_button("history", Icon::History, true, &look).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.show_page(pages::HISTORY_URL, window, cx)
-                            }),
-                        ))
-                    })
-                    // Always: it's the way to show the others again.
-                    .child(icon_button("settings", Icon::Settings, true, &look).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.show_page(pages::SETTINGS_URL, window, cx)
+            .when(right > 0, |this| {
+                this.child(
+                    pill()
+                        .px(px(toolbar::PILL_PADDING))
+                        .gap(px(toolbar::PILL_PADDING))
+                        .when(shown.new_tab, |this| {
+                            this.child(icon_button("new-tab", Icon::NewTab, true, &look).on_click(
+                                cx.listener(|this, _, window, cx| this.open_tab(None, window, cx)),
+                            ))
+                        })
+                        .when(shown.dark_pages, |this| {
+                            let tint = shown.dark.then_some(look.accent);
+                            this.child(toolbar::tinted_icon_button("dark-pages", Icon::DarkPages, true, tint, &look).on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    crate::dark::toggle();
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .when(shown.ad_block_site, |this| {
+                            // The site in front's, where it's a site.
+                            let host = self
+                                .active_view()
+                                .and_then(|view| Url::parse(&view.read(cx).url()).ok())
+                                .filter(|url| matches!(url.scheme(), "http" | "https"))
+                                .and_then(|url| url.host_str().map(str::to_string));
+                            let skipped = host.as_deref().is_some_and(|host| settings::lock().skips_ad_block(host));
+                            let glyph = if skipped { Icon::AdBlockOff } else { Icon::AdBlock };
+                            this.child(icon_button("ad-block-site", glyph, host.is_some(), &look).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let Some(host) = &host else { return };
+                                    settings::lock().set_ad_block_for(host, skipped);
+                                    // The page again, with blocking as now set.
+                                    this.with_active_view(cx, WebView::reload);
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .when(shown.downloads, |this| {
+                            let tint = shown.new_download.then_some(look.accent);
+                            this.child(toolbar::tinted_icon_button("downloads", Icon::Downloads, true, tint, &look).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.show_page(pages::DOWNLOADS_URL, window, cx)
+                                }),
+                            ))
+                        })
+                        .when(shown.bookmarks, |this| {
+                            this.child(icon_button("bookmarks", Icon::Bookmarks, true, &look).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.show_page(pages::BOOKMARKS_URL, window, cx)
+                                }),
+                            ))
+                        })
+                        .when(shown.history, |this| {
+                            this.child(icon_button("history", Icon::History, true, &look).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.show_page(pages::HISTORY_URL, window, cx)
+                                }),
+                            ))
+                        })
+                        // Always but in incognito, which has no settings: it's
+                        // the way to show the others again.
+                        .when(shown.settings, |this| {
+                            this.child(icon_button("settings", Icon::Settings, true, &look).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.show_page(pages::SETTINGS_URL, window, cx)
+                                }),
+                            ))
                         }),
-                    )),
-            );
+                )
+            });
         let Some(width) = floating else {
             return row.size_full().into_any_element();
         };
@@ -3663,10 +3668,13 @@ struct Shown {
     new_download: bool,
     bookmarks: bool,
     history: bool,
+    /// Not in incognito, which has no settings.
+    settings: bool,
 }
 
 impl Shown {
     fn read() -> Self {
+        let incognito = crate::incognito::on();
         let settings = settings::lock();
         let downloads = downloads::lock();
         Self {
@@ -3678,12 +3686,14 @@ impl Shown {
             new_tab: settings.shown(Button::NewTab),
             dark_pages: settings.shown(Button::DarkPages),
             dark: crate::dark::on(),
-            ad_block_site: settings.shown(Button::AdBlockSite) && settings.is_on(Toggle::AdBlock),
+            // Incognito changes no settings, this site's among them.
+            ad_block_site: settings.shown(Button::AdBlockSite) && settings.is_on(Toggle::AdBlock) && !incognito,
             downloads: settings.shown(Button::Downloads) && !downloads.is_empty(),
             new_download: downloads.unseen(),
             // Incognito has no bookmarks (see `bookmarkable_url`).
-            bookmarks: settings.shown(Button::Bookmarks) && !crate::incognito::on(),
+            bookmarks: settings.shown(Button::Bookmarks) && !incognito,
             history: settings.shown(Button::History),
+            settings: !incognito,
         }
     }
 
@@ -3694,7 +3704,7 @@ impl Shown {
 
     /// The buttons in the right pill, settings included.
     fn right(&self) -> usize {
-        1 + [self.new_tab, self.dark_pages, self.ad_block_site, self.downloads, self.bookmarks, self.history]
+        [self.new_tab, self.dark_pages, self.ad_block_site, self.downloads, self.bookmarks, self.history, self.settings]
             .into_iter()
             .filter(|&shown| shown)
             .count()

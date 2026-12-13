@@ -162,7 +162,6 @@ fn start_cef(args: &cef::args::Args, surfaces: embed::Surfaces) {
     cef_app::initialize(args, surfaces);
     // After CEF's start, which ends a launch that hands its URLs to a
     // running brwsr.
-    settings::watch();
     adblock::start();
     if incognito::on() {
         // Nothing of incognito is logged, kept or pruned.

@@ -14,9 +14,10 @@
 //! Nothing it browses is saved: no history, session, favicons, downloads
 //! list or performance log, and it has no bookmarks to add (the button, key
 //! and page are gone), and Proton Pass isn't loaded, as Chrome runs no
-//! extension in incognito unless asked. It reads what an ordinary brwsr saved
-//! (history and bookmarks for suggestions), and shares its settings, which
-//! either process may change (`settings::watch`), and the ad block lists.
+//! extension in incognito unless asked. It reads what an ordinary brwsr saved:
+//! history and bookmarks for suggestions, the ad block lists, and the
+//! settings as they were when it started. It has no settings of its own to
+//! change: no settings button or page, nor the site's ad block button.
 
 use std::{
     path::{Path, PathBuf},

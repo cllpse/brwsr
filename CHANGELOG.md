@@ -27,7 +27,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 - Typing in the Smart Search field is quick again with a long history.
 - Closing or leaving the settings page while it waits for a shortcut's new keys no longer leaves the keys stuck on later settings pages.
 - Pressing Ctrl+Shift+N twice quickly no longer breaks the incognito window that was starting.
-- A setting changed in the incognito window is no longer undone by one changed in the ordinary window right after, nor the other way round.
+- **No settings in incognito**: an incognito window uses your settings as they were when it opened, and has no settings button or page, nor the button that turns ad blocking off for a site. A change made in the ordinary window reaches incognito once all its windows are closed and one is opened again.
 - An added search engine whose keyword has a quote or angle bracket no longer breaks the settings page.
 - **No bookmarks in incognito**: its windows have no bookmark buttons, Ctrl+D goes to the page, and the bookmarks page says they aren't available there. A bookmark added in incognito used to vanish when it closed.
 

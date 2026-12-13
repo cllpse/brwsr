@@ -166,6 +166,11 @@ wrap_scheme_handler_factory! {
                     let searcher = engines::Searcher::current();
                     ("text/html", new_tab_page(&library::lock(), &searcher))
                 }
+                // Incognito has none: nothing to show, and nothing to set.
+                ("settings", _) if crate::incognito::on() => (
+                    "text/html",
+                    page_html("Settings", r#"<p class="empty">Settings aren't available in incognito.</p>"#, None),
+                ),
                 ("history", "/") => ("text/html", history_page(&library::lock())),
                 ("bookmarks", "/") if crate::incognito::on() => (
                     "text/html",
