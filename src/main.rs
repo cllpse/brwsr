@@ -92,6 +92,7 @@ fn main() {
                     // The performance log ends with the browsing: what
                     // follows is shutting down.
                     perf::finish();
+                    library::save_history_now();
                     embed::stop_pointer();
                     webview::close_all(cx);
                     cef_app::shutdown();

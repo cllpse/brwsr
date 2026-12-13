@@ -8,8 +8,12 @@ use std::{
     collections::HashSet,
     fs,
     path::PathBuf,
-    sync::{LazyLock, Mutex, MutexGuard},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        LazyLock, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// The most pages history keeps; the least recently visited go first.
@@ -26,6 +30,13 @@ const RECENT_VISITS: usize = 10;
 
 const HISTORY_FILE: &str = "history.json";
 const BOOKMARKS_FILE: &str = "bookmarks.json";
+
+/// How long history waits after a change before it's saved, gathering the
+/// changes meanwhile: a page's visit and its title coming in are saved
+/// once, after the busy moment of the page loading. Saving it took 0.17 ms
+/// at 937 pages, and would take 1.8 ms at `HISTORY_LIMIT` (2.4 MB; btrfs,
+/// 2026-12-13), on a thread of its own rather than GPUI's.
+const SAVE_HISTORY_AFTER: Duration = Duration::from_secs(1);
 
 /// A page in history, once per URL.
 #[derive(Clone, Serialize, Deserialize)]
@@ -90,6 +101,44 @@ pub fn lock() -> MutexGuard<'static, Library> {
     let mut library = LIBRARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     library.refresh_bookmarks();
     library
+}
+
+/// Set while history has changes not yet saved (see `save_history`).
+static HISTORY_CHANGED: AtomicBool = AtomicBool::new(false);
+/// Held while history is saved, so `save_history_now` waits for a save
+/// under way.
+static SAVING_HISTORY: Mutex<()> = Mutex::new(());
+/// Wakes the thread that saves history.
+static HISTORY_SAVER: OnceLock<Mutex<mpsc::Sender<()>>> = OnceLock::new();
+
+/// Saves history's changes now, if it has any, as brwsr quits.
+pub fn save_history_now() {
+    let _saving = SAVING_HISTORY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !HISTORY_CHANGED.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    // Put into words with the lock held, and written without it.
+    let bytes = serde_json::to_vec(&LIBRARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).history);
+    match bytes {
+        Ok(bytes) => write_bytes(HISTORY_FILE, &bytes),
+        Err(error) => eprintln!("brwsr: can't save {HISTORY_FILE}: {error}"),
+    }
+}
+
+/// The thread that saves history, `SAVE_HISTORY_AFTER` after a change and
+/// the changes that follow within it.
+fn save_history_later(changes: mpsc::Receiver<()>) {
+    while changes.recv().is_ok() {
+        let until = Instant::now() + SAVE_HISTORY_AFTER;
+        loop {
+            match changes.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(()) => continue,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return save_history_now(),
+            }
+        }
+        save_history_now();
+    }
 }
 
 fn file_time(name: &str) -> Option<SystemTime> {
@@ -205,10 +254,24 @@ impl Library {
         }
     }
 
+    /// Has history saved, soon after (see `save_history_later`), off the
+    /// thread that changed it.
     fn save_history(&self) {
-        if self.persist {
-            write(HISTORY_FILE, &self.history);
+        if !self.persist {
+            return;
         }
+        HISTORY_CHANGED.store(true, Ordering::SeqCst);
+        let saver = HISTORY_SAVER.get_or_init(|| {
+            let (sender, changes) = mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("brwsr-history".into())
+                .spawn(move || save_history_later(changes));
+            if let Err(error) = spawned {
+                eprintln!("brwsr: history is saved as brwsr quits: {error}");
+            }
+            Mutex::new(sender)
+        });
+        let _ = saver.lock().map(|saver| saver.send(()));
     }
 
     fn save_bookmarks(&mut self) {
@@ -253,12 +316,16 @@ pub fn read<T: DeserializeOwned + Default>(name: &str) -> T {
 
 /// Saves `value` in `name` (in the data folder), replacing it whole.
 pub fn write<T: Serialize + ?Sized>(name: &str, value: &T) {
+    match serde_json::to_vec(value) {
+        Ok(bytes) => write_bytes(name, &bytes),
+        Err(error) => eprintln!("brwsr: can't save {name}: {error}"),
+    }
+}
+
+fn write_bytes(name: &str, bytes: &[u8]) {
     let path = path(name);
     let saving = path.with_extension("saving");
-    let result = serde_json::to_vec(value)
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| fs::write(&saving, bytes).map_err(|error| error.to_string()))
-        .and_then(|()| fs::rename(&saving, &path).map_err(|error| error.to_string()));
+    let result = fs::write(&saving, bytes).and_then(|()| fs::rename(&saving, &path));
     if let Err(error) = result {
         eprintln!("brwsr: can't save {}: {error}", path.display());
     }
