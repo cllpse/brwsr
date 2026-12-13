@@ -70,13 +70,32 @@ fn root_name(data: &Path, usual: &Path) -> String {
     format!("{base}-{:08x}", hash as u32)
 }
 
+/// Held for as long as this incognito brwsr runs, once it has the root
+/// (see `prepare`).
+static HELD: OnceLock<std::fs::File> = OnceLock::new();
+
 /// Readies the root before CEF starts: what a crashed incognito brwsr left
 /// is deleted, unless one is running, which this launch then hands its URLs
 /// to. Widevine, which Chromium downloads into the root, is linked from the
 /// ordinary profile, so DRM-protected media plays from the start.
+///
+/// One running is one holding a lock beside the root: Chromium's own lock
+/// in it comes only partway through CEF's start, so a second launch right
+/// after a first (Ctrl+Shift+N twice) found none and deleted the root the
+/// first was starting in. The kernel lets go of it when a brwsr dies.
 pub fn prepare() {
     let root = root();
-    if !running(&root) {
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.with_extension("lock"));
+    let alone = match lock {
+        Ok(file) => file.try_lock().is_ok() && HELD.set(file).is_ok(),
+        // Without one, as before: Chromium's lock.
+        Err(_) => !running(&root),
+    };
+    if alone {
         let _ = std::fs::remove_dir_all(&root);
     }
     if std::fs::create_dir_all(&root).is_err() {
