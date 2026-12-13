@@ -12,7 +12,8 @@
 //! those of one profile, as each profile has a root of its own.
 //!
 //! Nothing it browses is saved: no history, session, favicons, downloads
-//! list or performance log, and Proton Pass isn't loaded, as Chrome runs no
+//! list or performance log, and it has no bookmarks to add (the button, key
+//! and page are gone), and Proton Pass isn't loaded, as Chrome runs no
 //! extension in incognito unless asked. It reads what an ordinary brwsr saved
 //! (history and bookmarks for suggestions), and shares its settings, which
 //! either process may change (`settings::watch`), and the ad block lists.

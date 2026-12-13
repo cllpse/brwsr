@@ -29,6 +29,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 - Pressing Ctrl+Shift+N twice quickly no longer breaks the incognito window that was starting.
 - A setting changed in the incognito window is no longer undone by one changed in the ordinary window right after, nor the other way round.
 - An added search engine whose keyword has a quote or angle bracket no longer breaks the settings page.
+- **No bookmarks in incognito**: its windows have no bookmark buttons, Ctrl+D goes to the page, and the bookmarks page says they aren't available there. A bookmark added in incognito used to vanish when it closed.
 
 ## 0.16.9 (12 December 2026)
 

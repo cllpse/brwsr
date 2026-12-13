@@ -313,6 +313,10 @@ fn bind_shortcuts(cx: &mut App) {
         bindings.extend(bind(key, Box::new(NoAction), cx));
     }
     for (shortcut, keys) in crate::keys::SHORTCUTS.iter().zip(&keys) {
+        // Incognito's pages get the bookmark key: it has no bookmarks.
+        if crate::incognito::on() && shortcut.name == "toggle-bookmark" {
+            continue;
+        }
         for key in keys {
             if let Some(action) = shortcut_action(shortcut.name) {
                 bindings.extend(bind(key, action, cx));
@@ -1835,8 +1839,11 @@ impl Browser {
 
     /// The active tab's page, if it can be bookmarked: brwsr's own pages
     /// (history, bookmarks, downloads, settings) have their buttons, and
-    /// can't.
+    /// can't. Nothing can in incognito, which saves no bookmarks.
     fn bookmarkable_url(&self, cx: &App) -> Option<String> {
+        if crate::incognito::on() {
+            return None;
+        }
         let own = format!("{}://", pages::SCHEME);
         self.active_view()
             .map(|view| view.read(cx).url())
@@ -3674,7 +3681,8 @@ impl Shown {
             ad_block_site: settings.shown(Button::AdBlockSite) && settings.is_on(Toggle::AdBlock),
             downloads: settings.shown(Button::Downloads) && !downloads.is_empty(),
             new_download: downloads.unseen(),
-            bookmarks: settings.shown(Button::Bookmarks),
+            // Incognito has no bookmarks (see `bookmarkable_url`).
+            bookmarks: settings.shown(Button::Bookmarks) && !crate::incognito::on(),
             history: settings.shown(Button::History),
         }
     }
