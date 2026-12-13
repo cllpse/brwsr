@@ -41,6 +41,7 @@ use crate::settings::{self, Toggle};
 use cef::*;
 use std::{
     cell::RefCell,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
     time::{Duration, SystemTime},
@@ -502,12 +503,34 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, actions, generic, css) => {
   const send = console.debug.bind(console);
   const style = document.createElement('style');
   style.textContent = css;
+  // The rules generic ones name, added as the page reports classes and
+  // ids: in a sheet of their own, a rule at a time, rather than appended
+  // to the site's, which the page then parsed whole again each time (37 kB
+  // on The Verge). Kept, to put back if the page drops the sheet.
+  const more = document.createElement('style');
+  const rules = [];
+  const insert = (list) => {
+    const sheet = more.sheet;
+    // One that doesn't parse voids only itself.
+    if (sheet) for (const rule of list) try { sheet.insertRule(rule, sheet.cssRules.length); } catch (_) {}
+  };
   const attach = () => {
     const parent = document.head || document.documentElement;
-    if (parent && style.parentNode !== parent) parent.appendChild(style);
-    return !!parent;
+    if (!parent) return false;
+    if (style.parentNode !== parent) parent.appendChild(style);
+    if (rules.length && more.parentNode !== parent) {
+      parent.appendChild(more);
+      insert(rules);
+    }
+    return true;
   };
-  window[key] = { add(css) { style.textContent += css; attach(); } };
+  window[key] = {
+    add(list) {
+      for (const rule of list) rules.push(rule);
+      if (more.parentNode === (document.head || document.documentElement)) insert(list);
+      else attach();
+    },
+  };
   const seenIds = new Set(), seenClasses = new Set();
   let classes = [], ids = [];
   const collect = (el) => {
@@ -658,12 +681,16 @@ pub fn on_load_start(frame: &mut Frame) {
     let resources = engine.url_cosmetic_resources(&url);
     let (css, actions) = page_rules(&resources);
     let generic = !resources.generichide;
-    let mut script = resources.injected_script.clone();
+    let mut script = resources.injected_script;
     if !css.is_empty() || !actions.is_empty() || generic {
+        let id = string(&frame.identifier());
+        if generic {
+            let _ = keep_exceptions(&id, resources.exceptions);
+        }
         script += &format!(
             "\n({PAGE_SCRIPT})({}, {}, {}, {generic}, {});\n",
             json(MARKER),
-            json(string(&frame.identifier())),
+            json(id),
             json(&actions),
             json(&css),
         );
@@ -692,24 +719,52 @@ pub fn on_console_message(browser: &mut Browser, message: &str) -> bool {
             .filter_map(|name| name.as_str().map(str::to_string))
             .collect::<Vec<_>>()
     };
-    let Some(frame) = report["frame"]
+    let Some(mut frame) = report["frame"]
         .as_str()
         .and_then(|id| browser.frame_by_identifier(Some(&id.into())))
     else {
         return true;
     };
-    let resources = engine.url_cosmetic_resources(&string(&frame.url()));
-    if resources.generichide {
-        return true;
-    }
-    let selectors =
-        engine.hidden_class_id_selectors(names("classes"), names("ids"), &resources.exceptions);
-    if !selectors.is_empty() {
-        let css: String = selectors.iter().map(|s| hide(s)).collect();
-        let script = format!("window[Symbol.for({})]?.add({})", json(MARKER), json(css));
+    let exceptions = exceptions(&engine, &mut frame);
+    let selectors = engine.hidden_class_id_selectors(names("classes"), names("ids"), &exceptions);
+    let rules: Vec<String> = selectors.iter().map(|s| hide(s)).filter(|rule| !rule.is_empty()).collect();
+    if !rules.is_empty() {
+        let script = format!("window[Symbol.for({})]?.add({})", json(MARKER), json(rules));
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
     }
     true
+}
+
+thread_local! {
+    /// The selectors a frame's site unhides, by frame id, from when its
+    /// page started loading with generic rules: a report needs them, and
+    /// working them out again for each (`url_cosmetic_resources`) took 20
+    /// to 130 µs, on CEF's UI thread, which also passes pages their input.
+    /// A frame's site stays the frame's until it loads another page, which
+    /// sets them again.
+    static EXCEPTIONS: RefCell<HashMap<String, Arc<HashSet<String>>>> = RefCell::new(HashMap::new());
+}
+
+/// How many frames' `EXCEPTIONS` are kept; forgotten all at once beyond,
+/// and worked out again for a frame that reports after.
+const EXCEPTIONS_KEPT: usize = 256;
+
+fn keep_exceptions(frame: &str, exceptions: HashSet<String>) -> Arc<HashSet<String>> {
+    let exceptions = Arc::new(exceptions);
+    EXCEPTIONS.with_borrow_mut(|kept| {
+        if kept.len() >= EXCEPTIONS_KEPT {
+            kept.clear();
+        }
+        kept.insert(frame.to_string(), exceptions.clone());
+    });
+    exceptions
+}
+
+fn exceptions(engine: &Engine, frame: &mut Frame) -> Arc<HashSet<String>> {
+    let id = string(&frame.identifier());
+    EXCEPTIONS.with_borrow(|kept| kept.get(&id).cloned()).unwrap_or_else(|| {
+        keep_exceptions(&id, engine.url_cosmetic_resources(&string(&frame.url())).exceptions)
+    })
 }
 
 #[cfg(test)]
