@@ -293,10 +293,21 @@ pub fn placed() -> Option<Placed> {
 /// The share of the page a frame changed, from the process message CEF's
 /// patch sends for each frame of an embedded browser.
 pub fn frame_share(source: ProcessId, message: &ProcessMessage) -> Option<f64> {
-    if source != ProcessId::BROWSER || CefString::from(&message.name()).to_string() != "WaylandEmbeddedFrame" {
+    if source != ProcessId::BROWSER {
+        return None;
+    }
+    // Compared as CEF holds it, without copying it to a string of our own
+    // twice: it comes for every frame a page draws.
+    let name = message.name();
+    let name: Option<&sys::_cef_string_utf16_t> = (&name).into();
+    if !is_frame_message(CefString::from(*name?).as_slice()?) {
         return None;
     }
     Some(message.argument_list()?.double(0))
+}
+
+fn is_frame_message(name: &[u16]) -> bool {
+    name.iter().copied().eq("WaylandEmbeddedFrame".encode_utf16())
 }
 
 // --- Popups ---
@@ -814,5 +825,17 @@ impl Forward {
             }
         };
         window.dispatch_event(input, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn knows_the_frame_message() {
+        let utf16 = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        assert!(super::is_frame_message(&utf16("WaylandEmbeddedFrame")));
+        assert!(!super::is_frame_message(&utf16("WaylandEmbeddedFrames")));
+        assert!(!super::is_frame_message(&utf16("WaylandEmbedded")));
+        assert!(!super::is_frame_message(&utf16("")));
     }
 }
