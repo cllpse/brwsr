@@ -159,6 +159,7 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, linger) => {
     reported = false;
     videoReported = false;
   });
+}
 "#;
 
 /// The script that watches for sound in the document `frame` started
