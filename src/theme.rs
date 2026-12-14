@@ -114,13 +114,21 @@ impl Look {
 }
 
 /// Applies the Omarchy theme, and again whenever it or the font changes.
+/// Reading it (the theme's files, and `fc-match` for the font) runs off
+/// GPUI's thread: it took that thread time at startup and on every
+/// theme switch. Until the first read lands, the toolbar takes GPUI
+/// Kit's own look.
 pub fn init(cx: &mut App) {
-    apply(cx);
+    apply_with(cx, Omarchy::empty());
+    cx.spawn(async move |cx| {
+        let omarchy = cx.background_spawn(async { Omarchy::read() }).await;
+        cx.update(|cx| apply_with(cx, omarchy));
+    })
+    .detach();
     watch(cx);
 }
 
-fn apply(cx: &mut App) {
-    let omarchy = Omarchy::read();
+fn apply_with(cx: &mut App, omarchy: Omarchy) {
     if let Some(mode) = omarchy.mode() {
         // Starts from GPUI Kit's own colors for that mode, so whatever the
         // theme doesn't set still fits it.
@@ -155,6 +163,15 @@ struct Omarchy {
 }
 
 impl Omarchy {
+    /// No theme: GPUI Kit's own look, until the first read lands.
+    fn empty() -> Self {
+        Self {
+            colors: None,
+            shell_font: None,
+            font_family: None,
+        }
+    }
+
     fn read() -> Self {
         let theme = current_dir().join("theme");
         let colors = read_table(&theme.join("colors.toml"));
@@ -321,7 +338,8 @@ fn watch(cx: &mut App) {
         while changed.next().await.is_some() {
             cx.background_executor().timer(SETTLE).await;
             while changed.try_recv().is_ok() {}
-            cx.update(apply);
+            let omarchy = cx.background_spawn(async { Omarchy::read() }).await;
+            cx.update(|cx| apply_with(cx, omarchy));
         }
     })
     .detach();
