@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{
     LazyLock, Mutex, MutexGuard, RwLock,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicU32, AtomicU64, Ordering},
 };
 
 const FILE: &str = "settings.json";
@@ -442,6 +442,15 @@ const CUSTOM: &str = "custom:";
 /// request: a bit each (`Toggle::bit`), as last saved or read.
 static LIVE: AtomicU32 = AtomicU32::new(0);
 
+/// Bumped on every publish: caches built from the settings (the search
+/// engines, see `engines::Searcher::current_arc`) rebuild when it moves.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The settings' generation: bumped as they are saved or read.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
 /// Whether `toggle` is on, without taking the settings' lock: for CEF's IO
 /// thread, as it checks each request.
 pub fn live(toggle: Toggle) -> bool {
@@ -783,6 +792,7 @@ impl Settings {
             .into_iter()
             .filter(|&toggle| self.is_on(toggle))
             .fold(0, |bits, toggle| bits | toggle.bit());
+        GENERATION.fetch_add(1, Ordering::Relaxed);
         LIVE.store(bits, Ordering::Relaxed);
         *NO_AD_BLOCK.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = self.saved.no_ad_block.clone();
         *DARK_PAGES_SITES.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = self.saved.dark_pages_sites.clone();

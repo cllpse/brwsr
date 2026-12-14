@@ -76,6 +76,9 @@ pub struct Library {
     pub bookmarks: Vec<Bookmark>,
     /// Whether history's changes are saved (not in tests, nor incognito).
     persist: bool,
+    /// Bumped on every history change: the prepared history for
+    /// suggestions (see `suggest::cached`) is rebuilt when it moves.
+    generation: u64,
     /// Whether bookmarks' changes are saved (not in tests), and the time of
     /// their file as last read or saved here, and when that was looked at.
     keep_bookmarks: bool,
@@ -90,6 +93,7 @@ static LIBRARY: LazyLock<Mutex<Library>> = LazyLock::new(|| {
         // Incognito reads history, for suggestions, but saves none (see
         // incognito.rs). Its bookmarks are saved, as Chrome's are.
         persist: !crate::incognito::on(),
+        generation: 0,
         keep_bookmarks: true,
         bookmarks_time: None,
         bookmarks_looked: None,
@@ -156,6 +160,11 @@ fn file_time(name: &str) -> Option<SystemTime> {
 }
 
 impl Library {
+    /// The history's generation: bumped on every change to it.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Records a visit to `url`, `typed` if it came from the address field.
     pub fn visit(&mut self, url: &str, title: &str, typed: bool) {
         let now = now();
@@ -186,6 +195,7 @@ impl Library {
         self.history.push(entry);
         let extra = self.history.len().saturating_sub(HISTORY_LIMIT);
         self.history.drain(..extra);
+        self.generation += 1;
         self.save_history();
         self.expire(now);
     }
@@ -197,6 +207,7 @@ impl Library {
         let old = self.history.iter().take_while(|entry| entry.last + KEEP_FOR < now).count();
         if old > 0 {
             self.history.drain(..old);
+            self.generation += 1;
             self.save_history();
             self.prune_favicons();
         }
@@ -209,6 +220,7 @@ impl Library {
             && entry.title != title
         {
             entry.title = title.to_string();
+            self.generation += 1;
             self.save_history();
         }
     }
@@ -238,7 +250,11 @@ impl Library {
     }
 
     pub fn remove_history(&mut self, urls: &[String]) {
+        let before = self.history.len();
         self.history.retain(|entry| !urls.contains(&entry.url));
+        if self.history.len() != before {
+            self.generation += 1;
+        }
         self.save_history();
         self.prune_favicons();
     }

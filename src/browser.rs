@@ -1981,10 +1981,15 @@ impl Browser {
             && selection.end == text.len()
             && !state.is_composing()
             && !std::mem::take(&mut self.omnibox.deleting);
-        let suggestions = {
+        // Prepared history, reused across keystrokes until history or
+        // the engines change (see suggest::cached): the library lock
+        // is held only to take it, not to suggest from it.
+        let searcher = Searcher::current_arc();
+        let (prepared, now) = {
             let library = library::lock();
-            suggest::suggest(&text, complete, &library.history, library::now(), &Searcher::current())
+            (suggest::cached(&library.history, library.generation(), &searcher), library::now())
         };
+        let suggestions = suggest::suggest_prepared(&text, complete, &prepared, now, &searcher);
         let completion = suggestions.completion.clone();
         self.omnibox = Omnibox {
             typed: text.clone(),
@@ -2005,10 +2010,12 @@ impl Browser {
     /// The sites visited most, while nothing is typed in the field: none
     /// selected, so Enter still opens what the field shows.
     fn show_most_visited(&mut self, cx: &mut Context<Self>) {
-        let rows = {
+        let searcher = Searcher::current_arc();
+        let (prepared, now) = {
             let library = library::lock();
-            suggest::most_visited(&library.history, library::now(), &Searcher::current())
+            (suggest::cached(&library.history, library.generation(), &searcher), library::now())
         };
+        let rows = suggest::most_visited_prepared(&prepared, now);
         self.omnibox = Omnibox {
             suggestions: Suggestions {
                 rows,
@@ -2105,18 +2112,20 @@ impl Browser {
         let completing = !self.omnibox.suggestions.completion.is_empty();
         let typed = self.omnibox.typed.clone();
         let most_visited = self.omnibox.most_visited;
-        let suggestions = {
+        let searcher = Searcher::current_arc();
+        let (prepared, now) = {
             let mut library = library::lock();
             library.remove_history(&row.removes);
             let now = library::now();
-            if most_visited {
-                Suggestions {
-                    rows: suggest::most_visited(&library.history, now, &Searcher::current()),
-                    completion: String::new(),
-                }
-            } else {
-                suggest::suggest(&typed, completing, &library.history, now, &Searcher::current())
+            (suggest::cached(&library.history, library.generation(), &searcher), now)
+        };
+        let suggestions = if most_visited {
+            Suggestions {
+                rows: suggest::most_visited_prepared(&prepared, now),
+                completion: String::new(),
             }
+        } else {
+            suggest::suggest_prepared(&typed, completing, &prepared, now, &searcher)
         };
         let rows = suggestions.rows.len();
         self.omnibox.suggestions = suggestions;

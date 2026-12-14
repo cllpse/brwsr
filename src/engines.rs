@@ -8,6 +8,7 @@
 //! `Searcher::terms`), so the field suggests them as past searches.
 
 use crate::settings::{self, CustomEngine, Settings, Toggle};
+use std::sync::{Arc, Mutex};
 use url::Url;
 
 /// An engine: its name, its keyword, the address of its searches with `%s`
@@ -173,6 +174,24 @@ impl Searcher {
     /// As the settings are now.
     pub fn current() -> Self {
         Self::from_settings(&settings::lock())
+    }
+
+    /// As the settings are now, cached until they change: building one
+    /// parses every engine's address, and suggesting asks per keystroke.
+    pub fn current_arc() -> Arc<Self> {
+        static CACHE: Mutex<Option<(u64, Arc<Searcher>)>> = Mutex::new(None);
+        let generation = settings::generation();
+        if let Ok(slot) = CACHE.lock()
+            && let Some((seen, searcher)) = &*slot
+            && *seen == generation
+        {
+            return searcher.clone();
+        }
+        let built = Arc::new(Self::current());
+        if let Ok(mut slot) = CACHE.lock() {
+            *slot = Some((generation, built.clone()));
+        }
+        built
     }
 
     pub fn from_settings(settings: &Settings) -> Self {

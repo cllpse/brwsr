@@ -893,7 +893,8 @@ fn keys(settings: &Settings) -> String {
 
 /// The sites visited most, a tile each with its favicon, for a new tab.
 fn new_tab_page(library: &Library, searcher: &engines::Searcher) -> String {
-    let sites = crate::suggest::most_visited(&library.history, library::now(), searcher);
+    let prepared = crate::suggest::prepare(&library.history, searcher);
+    let sites = crate::suggest::most_visited_prepared(&prepared, library::now());
     let mut tiles = String::new();
     for site in &sites {
         let host = url::Url::parse(&site.url).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default();

@@ -28,7 +28,7 @@ use crate::{engines::Searcher, library::Visited, pages};
 use std::{
     collections::{HashMap, hash_map::Entry},
     ops::Range,
-    sync::OnceLock,
+    sync::{Arc, Mutex, OnceLock},
 };
 use url::Url;
 
@@ -77,19 +77,119 @@ pub struct Suggestions {
     pub completion: String,
 }
 
+/// History prepared for suggesting: each page folded once, and past
+/// searches grouped once. Built once per history change (see `cached`)
+/// instead of per keystroke: folding 10,000 entries took milliseconds
+/// of allocation each keystroke. The frecency score is worked out per
+/// query from the stored visit times, so it still ages.
+pub struct Prepared {
+    pages: Vec<PreparedPage>,
+    searches: Vec<PastGroup>,
+}
+
+/// A page of Prepared, owned: its address and title folded once.
+struct PreparedPage {
+    url: String,
+    shown: Folded,
+    host_end: usize,
+    title: Folded,
+    typed: u32,
+    visits: u32,
+    last: u64,
+    recent: Vec<u64>,
+}
+
+impl PreparedPage {
+    fn new(entry: &Visited) -> Self {
+        let shown = shown_url(&entry.url);
+        let host_end = shown.find('/').unwrap_or(shown.len());
+        Self {
+            url: entry.url.clone(),
+            shown: Folded::new(&shown),
+            host_end,
+            title: Folded::new(entry.title.trim()),
+            typed: entry.typed,
+            visits: entry.visits,
+            last: entry.last,
+            recent: entry.recent.clone(),
+        }
+    }
+}
+
+/// Past searches with the same terms, with what their frecency needs.
+struct PastGroup {
+    lower: String,
+    terms: String,
+    last: u64,
+    urls: Vec<String>,
+    visits: Vec<(u32, u32, u64, Vec<u64>)>,
+}
+
+/// Prepares `history` for suggesting with `searcher`: pages that
+/// aren't searches, folded, and past searches grouped by their terms.
+pub fn prepare(history: &[Visited], searcher: &Searcher) -> Prepared {
+    let mut pages = Vec::new();
+    let mut searches: HashMap<String, PastGroup> = HashMap::new();
+    for entry in history {
+        match searcher.terms(&entry.url) {
+            Some(terms) => {
+                let key = terms.to_lowercase();
+                let group = searches.entry(key.clone()).or_insert_with(|| PastGroup {
+                    lower: key,
+                    terms: terms.clone(),
+                    last: 0,
+                    urls: Vec::new(),
+                    visits: Vec::new(),
+                });
+                if entry.last > group.last {
+                    group.terms = terms;
+                    group.last = entry.last;
+                }
+                group.urls.push(entry.url.clone());
+                group.visits.push((entry.visits, entry.typed, entry.last, entry.recent.clone()));
+            }
+            None => pages.push(PreparedPage::new(entry)),
+        }
+    }
+    Prepared {
+        pages,
+        searches: searches.into_values().collect(),
+    }
+}
+
+/// The prepared history for `generation` and `searcher`, built if it
+/// changed: keystrokes reuse it. The caller holds the library lock, so
+/// a build reads a history that isn't changing under it.
+static PREPARED: Mutex<Option<(u64, usize, Arc<Prepared>)>> = Mutex::new(None);
+
+pub fn cached(history: &[Visited], generation: u64, searcher: &Arc<Searcher>) -> Arc<Prepared> {
+    let key = Arc::as_ptr(searcher) as usize;
+    if let Ok(mut slot) = PREPARED.lock() {
+        if let Some((seen_generation, seen_key, prepared)) = &*slot
+            && *seen_generation == generation
+            && *seen_key == key
+        {
+            return prepared.clone();
+        }
+        let built = Arc::new(prepare(history, searcher));
+        *slot = Some((generation, key, built.clone()));
+        return built;
+    }
+    Arc::new(prepare(history, searcher))
+}
+
 /// The suggestions for `text`, completed inline if `complete` (not right
 /// after a deletion, nor with the cursor before the end).
-pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64, searcher: &Searcher) -> Suggestions {
+/// The suggestions for `text` from prepared history, completed inline
+/// if `complete` (not right after a deletion, nor with the cursor
+/// before the end).
+pub fn suggest_prepared(text: &str, complete: bool, prepared: &Prepared, now: u64, searcher: &Searcher) -> Suggestions {
     let typed = text.trim_start();
     if typed.trim().is_empty() {
         return Suggestions::default();
     }
     let query = typed.trim_end();
-    let pages: Vec<Page> = history
-        .iter()
-        .filter(|entry| searcher.terms(&entry.url).is_none())
-        .map(|entry| Page::new(entry, now))
-        .collect();
+    let pages: Vec<Page> = prepared.pages.iter().map(|page| Page::from_prepared(page, now)).collect();
 
     // What Enter does without suggestions.
     let address = address(query);
@@ -124,7 +224,7 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64, search
     }
     let first = first.unwrap_or_else(|| match &address {
         // An address in history shows as its page.
-        Some(url) => match pages.iter().find(|page| same_page(&page.entry.url, url)) {
+        Some(url) => match pages.iter().find(|page| same_page(page.url, url)) {
             Some(page) => Suggestion {
                 fill: text.to_string(),
                 ..page.row(&[], &[])
@@ -146,11 +246,11 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64, search
     if rows[0].kind != Kind::Search || rows[0].engine.is_some() {
         rows.push(search);
     }
-    rows.extend(past_searches(typed, history, now, searcher));
+    rows.extend(past_searches_prepared(typed, prepared, now, searcher));
     let terms = terms(query);
     let mut matches: Vec<(f32, Suggestion)> = pages
         .iter()
-        .filter(|page| !rows.iter().any(|row| same_page(&row.url, &page.entry.url)))
+        .filter(|page| !rows.iter().any(|row| same_page(&row.url, page.url)))
         .filter_map(|page| page.matching(&terms))
         .collect();
     matches.sort_by(|(a, a_row), (b, b_row)| {
@@ -166,28 +266,30 @@ pub fn suggest(text: &str, complete: bool, history: &[Visited], now: u64, search
 /// visited most, ranked by all its pages' frecency together. Google's
 /// result pages aren't sites, nor are brwsr's own pages. At most
 /// [`MAX_ROWS`]; a row removes all its site's pages from history.
-pub fn most_visited(history: &[Visited], now: u64, searcher: &Searcher) -> Vec<Suggestion> {
+/// The sites visited most, from prepared history (see `Prepared`):
+/// its pages already leave out the searches.
+pub fn most_visited_prepared(prepared: &Prepared, now: u64) -> Vec<Suggestion> {
     let own = format!("{}:", pages::SCHEME);
     // By host: the pages' frecency together, the page to show, every page.
     let mut sites: HashMap<String, (f32, Page, Vec<String>)> = HashMap::new();
-    for entry in history {
-        if searcher.terms(&entry.url).is_some() || entry.url.starts_with(&own) {
+    for page in prepared.pages.iter().map(|page| Page::from_prepared(page, now)) {
+        if page.url.starts_with(&own) {
             continue;
         }
-        let page = Page::new(entry, now);
         // Pages without a host (files) are each their own.
         let site = match page.host() {
-            "" => entry.url.clone(),
+            "" => page.url.to_string(),
             host => host.to_string(),
         };
         match sites.entry(site) {
             Entry::Vacant(vacant) => {
-                vacant.insert((page.frecency, page, vec![entry.url.clone()]));
+                let url = page.url.to_string();
+                vacant.insert((page.frecency, page, vec![url]));
             }
             Entry::Occupied(mut occupied) => {
                 let (frecency, shown, urls) = occupied.get_mut();
                 *frecency += page.frecency;
-                urls.push(entry.url.clone());
+                urls.push(page.url.to_string());
                 if (page.is_root(), page.frecency) > (shown.is_root(), shown.frecency) {
                     *shown = page;
                 }
@@ -196,7 +298,7 @@ pub fn most_visited(history: &[Visited], now: u64, searcher: &Searcher) -> Vec<S
     }
     let mut sites: Vec<_> = sites.into_values().collect();
     sites.sort_by(|(a, a_page, _), (b, b_page, _)| {
-        b.total_cmp(a).then(a_page.entry.url.cmp(&b_page.entry.url))
+        b.total_cmp(a).then(a_page.url.cmp(b_page.url))
     });
     sites
         .into_iter()
@@ -208,27 +310,31 @@ pub fn most_visited(history: &[Visited], now: u64, searcher: &Searcher) -> Vec<S
         .collect()
 }
 
-/// A page in history, ready to match.
+/// A page in history, ready to match: a borrowed view of a PreparedPage.
 struct Page<'a> {
-    entry: &'a Visited,
+    url: &'a str,
     /// The address as shown: no scheme, "www." or trailing slash on a site's
     /// root, and its lowercase, and where its host ends.
-    shown: Folded,
+    shown: &'a Folded,
     host_end: usize,
-    title: Folded,
+    title: &'a Folded,
+    typed: u32,
+    visits: u32,
+    last: u64,
     frecency: f32,
 }
 
 impl<'a> Page<'a> {
-    fn new(entry: &'a Visited, now: u64) -> Self {
-        let shown = shown_url(&entry.url);
-        let host_end = shown.find('/').unwrap_or(shown.len());
+    fn from_prepared(page: &'a PreparedPage, now: u64) -> Self {
         Self {
-            entry,
-            shown: Folded::new(&shown),
-            host_end,
-            title: Folded::new(entry.title.trim()),
-            frecency: frecency(entry, now),
+            url: &page.url,
+            shown: &page.shown,
+            host_end: page.host_end,
+            title: &page.title,
+            typed: page.typed,
+            visits: page.visits,
+            last: page.last,
+            frecency: frecency_of(page.visits, page.typed, &page.recent, page.last, now),
         }
     }
 
@@ -294,11 +400,11 @@ impl<'a> Page<'a> {
         };
         Suggestion {
             kind: Kind::Page,
-            url: self.entry.url.clone(),
+            url: self.url.to_string(),
             fill: shown.clone(),
             text,
             bold,
-            removes: vec![self.entry.url.clone()],
+            removes: vec![self.url.to_string()],
             engine: None,
         }
     }
@@ -316,9 +422,9 @@ fn inline(typed: &str, pages: &[Page], now: u64) -> Option<(String, Suggestion)>
         let mut sites: HashMap<&str, Site> = HashMap::new();
         for page in pages {
             let site = sites.entry(page.host()).or_default();
-            site.typed += page.entry.typed;
-            site.visits += page.entry.visits;
-            site.last = site.last.max(page.entry.last);
+            site.typed += page.typed;
+            site.visits += page.visits;
+            site.last = site.last.max(page.last);
             site.frecency += page.frecency;
             if page.host_end == page.shown.text.len() {
                 site.root = Some(page);
@@ -339,7 +445,7 @@ fn inline(typed: &str, pages: &[Page], now: u64) -> Option<(String, Suggestion)>
             // A site whose root wasn't visited: the root, as its pages' are.
             None => {
                 let any = site.any?;
-                let url = Url::parse(&any.entry.url).ok()?;
+                let url = Url::parse(any.url).ok()?;
                 let root = format!("{}://{}/", url.scheme(), url.host_str()?);
                 Suggestion {
                     kind: Kind::Address,
@@ -358,15 +464,11 @@ fn inline(typed: &str, pages: &[Page], now: u64) -> Option<(String, Suggestion)>
     let page = pages
         .iter()
         .filter(|page| {
-            promotable(page.entry.typed, page.entry.visits, page.entry.last, now)
-                && full_url(&page.entry.url).to_lowercase().starts_with(&lower)
+            promotable(page.typed, page.visits, page.last, now)
+                && full_url(page.url).to_lowercase().starts_with(&lower)
         })
-        .max_by(|a, b| {
-            a.frecency
-                .total_cmp(&b.frecency)
-                .then(b.entry.url.len().cmp(&a.entry.url.len()))
-        })?;
-    let full = full_url(&page.entry.url);
+        .max_by(|a, b| a.frecency.total_cmp(&b.frecency).then(b.url.len().cmp(&a.url.len())))?;
+    let full = full_url(page.url);
     Some((full.get(lower.len()..)?.to_string(), page.row(&[], &[])))
 }
 
@@ -392,64 +494,53 @@ fn promotable(typed: u32, visits: u32, last: u64, now: u64) -> bool {
     typed > 0 || (visits >= 4 && now.saturating_sub(last) < 3 * DAY)
 }
 
-/// Past searches starting with `typed`, most frecent first.
-fn past_searches(typed: &str, history: &[Visited], now: u64, searcher: &Searcher) -> Vec<Suggestion> {
+/// Past searches starting with `typed`, most frecent first, from the
+/// prepared groups (see `Prepared`).
+fn past_searches_prepared(typed: &str, prepared: &Prepared, now: u64, searcher: &Searcher) -> Vec<Suggestion> {
     let lower = typed.to_lowercase();
-    // By their terms in lowercase: the terms as last searched, their
-    // frecency together, their result pages.
-    let mut searches: HashMap<String, (String, u64, f32, Vec<String>)> = HashMap::new();
-    for entry in history {
-        let Some(terms) = searcher.terms(&entry.url) else {
-            continue;
-        };
-        let key = terms.to_lowercase();
-        if !key.starts_with(&lower) || key == lower.trim_end() {
-            continue;
-        }
-        let search = searches
-            .entry(key)
-            .or_insert_with(|| (terms.clone(), 0, 0., Vec::new()));
-        if entry.last > search.1 {
-            search.0 = terms;
-            search.1 = entry.last;
-        }
-        search.2 += frecency(entry, now);
-        search.3.push(entry.url.clone());
-    }
-    let mut searches: Vec<_> = searches.into_values().collect();
-    searches.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut searches: Vec<(&PastGroup, f32)> = prepared
+        .searches
+        .iter()
+        .filter(|group| group.lower.starts_with(&lower) && group.lower != lower.trim_end())
+        .map(|group| {
+            let score = group
+                .visits
+                .iter()
+                .map(|(visits, typed, last, recent)| frecency_of(*visits, *typed, recent, *last, now))
+                .sum();
+            (group, score)
+        })
+        .collect();
+    searches.sort_by(|a, b| b.1.total_cmp(&a.1));
     searches
         .into_iter()
         .take(MAX_SEARCHES)
-        .map(|(terms, _, _, urls)| {
-            let folded = Folded::new(&terms);
+        .map(|(group, _)| {
+            let terms = &group.terms;
+            let folded = Folded::new(terms);
             let typed_end = folded.original(0..lower.len().min(folded.lower.len())).end;
             Suggestion {
                 kind: Kind::PastSearch,
-                url: searcher.search(&terms),
+                url: searcher.search(terms),
                 fill: terms.clone(),
                 bold: (typed_end < terms.len())
                     .then_some(typed_end..terms.len())
                     .into_iter()
                     .collect(),
-                text: terms,
-                removes: urls,
+                text: terms.clone(),
+                removes: group.urls.clone(),
                 engine: None,
             }
         })
         .collect()
 }
 
-/// How often and how lately a page was visited.
-fn frecency(entry: &Visited, now: u64) -> f32 {
-    let visits = entry.visits.max(1) as f32;
-    let typed = (entry.typed as f32).min(visits);
+/// How often and how lately a page was visited, from stored visit times.
+fn frecency_of(visits: u32, typed: u32, recent: &[u64], last: u64, now: u64) -> f32 {
+    let visits = visits.max(1) as f32;
+    let typed = (typed as f32).min(visits);
     let weight = (visits - typed + TYPED_WEIGHT * typed) / visits;
-    let times = if entry.recent.is_empty() {
-        std::slice::from_ref(&entry.last)
-    } else {
-        entry.recent.as_slice()
-    };
+    let times = if recent.is_empty() { std::slice::from_ref(&last) } else { recent };
     let recency =
         times.iter().map(|&time| recency(now.saturating_sub(time))).sum::<f32>() / times.len() as f32;
     // Visits beyond the latest ones count too, less and less.
