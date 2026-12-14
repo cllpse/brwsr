@@ -498,6 +498,10 @@ pub struct Settings {
     saved: Saved,
     /// Whether changes are saved (not in tests, nor incognito).
     persist: bool,
+    /// Batching depth (see `begin_batch`), and whether a save was
+    /// deferred while batching.
+    batch_depth: u32,
+    save_deferred: bool,
 }
 
 static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
@@ -507,6 +511,8 @@ static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
         // settings page; what its site's ad block button changes lasts
         // until it quits (see `save`).
         persist: !crate::incognito::on(),
+        batch_depth: 0,
+        save_deferred: false,
     };
     settings.publish();
     Mutex::new(settings)
@@ -841,9 +847,33 @@ impl Settings {
         self.save();
     }
 
+    /// Saves changes once for several setters (see `end_batch`):
+    /// each setter otherwise rewrites the whole file and republishes.
+    pub fn begin_batch(&mut self) {
+        self.batch_depth += 1;
+    }
+
+    /// Ends a batch (see `begin_batch`): saves, if a setter deferred
+    /// its save while batching.
+    pub fn end_batch(&mut self) {
+        self.batch_depth = self.batch_depth.saturating_sub(1);
+        if self.batch_depth == 0 && std::mem::take(&mut self.save_deferred) {
+            self.save();
+        }
+    }
+
     /// Saves a change, and has it take effect. Incognito's takes effect
-    /// without being saved; tests' does neither.
-    fn save(&self) {
+    /// without being saved; tests' does neither. While batching, only
+    /// notes that a save is owed (see `begin_batch`).
+    fn save(&mut self) {
+        if self.batch_depth > 0 {
+            self.save_deferred = true;
+            return;
+        }
+        self.save_now();
+    }
+
+    fn save_now(&self) {
         if self.persist || crate::incognito::on() {
             self.publish();
             if self.persist {
@@ -860,6 +890,8 @@ impl Settings {
         Self {
             saved: Saved::default(),
             persist: false,
+            batch_depth: 0,
+            save_deferred: false,
         }
     }
 }
@@ -906,7 +938,7 @@ mod tests {
 
     #[test]
     fn reads_the_toolbar_as_0_12_left_it() {
-        let read = |json: &str| Settings { saved: serde_json::from_str(json).unwrap(), persist: false };
+        let read = |json: &str| Settings { saved: serde_json::from_str(json).unwrap(), persist: false, batch_depth: 0, save_deferred: false };
         // Floating at the bottom, out of the way, as most chose there.
         let settings = read(r#"{"toolbar_at_bottom": true, "bottom": "dodge"}"#);
         assert_eq!((settings.position(), settings.floats(), settings.show()), (Position::Bottom, true, Show::Always));
@@ -933,7 +965,7 @@ mod tests {
     #[test]
     fn keeps_unknown_keys() {
         let saved: Saved = serde_json::from_str(r#"{"hidden": ["later", "back"]}"#).unwrap();
-        let settings = Settings { saved, persist: false };
+        let settings = Settings { saved, persist: false, batch_depth: 0, save_deferred: false };
         assert!(!settings.shown(Button::Back));
         assert!(settings.shown(Button::Forward));
     }
@@ -949,7 +981,7 @@ mod tests {
         assert_eq!(settings.zoom(), 125);
         // One from a later version isn't kept as is.
         let saved: Saved = serde_json::from_str(r#"{"zoom": 175}"#).unwrap();
-        assert_eq!(Settings { saved, persist: false }.zoom(), DEFAULT_ZOOM);
+        assert_eq!(Settings { saved, persist: false, batch_depth: 0, save_deferred: false }.zoom(), DEFAULT_ZOOM);
     }
 
     #[test]
@@ -981,7 +1013,7 @@ mod tests {
         assert!(settings.is_on(Toggle::Gpc) && settings.saved.off.is_empty());
         // Files without the list, and keys from a later version.
         let saved: Saved = serde_json::from_str(r#"{"off": ["later", "tooltips"]}"#).unwrap();
-        let settings = Settings { saved, persist: false };
+        let settings = Settings { saved, persist: false, batch_depth: 0, save_deferred: false };
         assert!(!settings.is_on(Toggle::Tooltips) && settings.is_on(Toggle::AdBlock));
         assert_eq!(Toggle::from_key("no-link-pings"), Some(Toggle::NoLinkPings));
         // Each its own bit.
@@ -1013,6 +1045,21 @@ mod tests {
         assert!(settings.saved.no_ad_block.is_empty());
         assert_eq!(site_of("localhost"), "localhost");
         assert_eq!(site_of("192.168.1.2"), "192.168.1.2");
+    }
+
+    #[test]
+    fn batches_saves_into_one_at_the_end() {
+        let mut settings = Settings::in_memory();
+        settings.begin_batch();
+        settings.set(Toggle::DarkPages, true);
+        settings.begin_batch();
+        settings.set_shown(Button::DarkPages, true);
+        assert!(settings.save_deferred);
+        settings.end_batch();
+        assert!(settings.save_deferred, "an outer batch still defers");
+        settings.end_batch();
+        assert!(!settings.save_deferred && settings.batch_depth == 0);
+        assert!(settings.is_on(Toggle::DarkPages) && settings.shown(Button::DarkPages));
     }
 
     #[test]
@@ -1097,7 +1144,7 @@ mod tests {
         // Files from 0.15 and before don't say either, though it was
         // installed always then.
         let saved: Saved = serde_json::from_str(r#"{"toolbar_at_bottom": true}"#).unwrap();
-        let mut settings = Settings { saved, persist: false };
+        let mut settings = Settings { saved, persist: false, batch_depth: 0, save_deferred: false };
         assert!(!settings.is_on(Toggle::ProtonPass));
         settings.set(Toggle::ProtonPass, true);
         assert!(settings.is_on(Toggle::ProtonPass));

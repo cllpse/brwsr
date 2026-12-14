@@ -66,11 +66,16 @@ pub fn toggle_for_host(host: Option<&str>) {
     let Some(host) = host.filter(|host| !host.is_empty()) else {
         return;
     };
-    let on = !settings::lock().darkens_site(host);
-    if on && !settings::live(Toggle::DarkPages) {
-        settings::lock().set(Toggle::DarkPages, true);
+    // One save for the setting (if it turns on) and the site's choice.
+    let mut settings = settings::lock();
+    settings.begin_batch();
+    let on = !settings.darkens_site(host);
+    if on && !settings.is_on(Toggle::DarkPages) {
+        settings.set(Toggle::DarkPages, true);
     }
-    settings::lock().set_dark_pages_for(host, on);
+    settings.set_dark_pages_for(host, on);
+    settings.end_batch();
+    drop(settings);
     crate::client::apply_auto_dark();
     crate::toolbar::changed();
 }

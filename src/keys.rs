@@ -75,6 +75,7 @@ pub fn assign(settings: &mut crate::settings::Settings, name: &str, key: &str) {
     if !key.is_empty() && !valid(&key) {
         return;
     }
+    settings.begin_batch();
     if !key.is_empty() {
         let keys = current(settings);
         for (other, had) in SHORTCUTS.iter().zip(keys) {
@@ -86,12 +87,14 @@ pub fn assign(settings: &mut crate::settings::Settings, name: &str, key: &str) {
     }
     let keys = if key.is_empty() { Vec::new() } else { vec![key] };
     settings.set_keys(name, keys, shortcut.defaults);
+    settings.end_batch();
 }
 
 /// Gives shortcut `name` its default keys again, taking them from any other
 /// shortcut given them since.
 pub fn reset(settings: &mut crate::settings::Settings, name: &str) {
     let Some(shortcut) = find(name) else { return };
+    settings.begin_batch();
     let keys = current(settings);
     for (other, had) in SHORTCUTS.iter().zip(keys) {
         if other.name != name && had.iter().any(|key| shortcut.defaults.contains(&key.as_str())) {
@@ -101,6 +104,7 @@ pub fn reset(settings: &mut crate::settings::Settings, name: &str) {
     }
     let defaults = shortcut.defaults.iter().map(|key| key.to_string()).collect();
     settings.set_keys(name, defaults, shortcut.defaults);
+    settings.end_batch();
 }
 
 /// Whether GPUI reads `key` as one keystroke with a key that isn't only a

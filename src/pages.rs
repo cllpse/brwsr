@@ -210,6 +210,8 @@ wrap_scheme_handler_factory! {
                 ("settings", "/set") if post => {
                     let install = values("on").iter().any(|key| key == Toggle::ProtonPass.key());
                     let mut settings = settings::lock();
+                    // One save for the whole request, not one per setter.
+                    settings.begin_batch();
                     for (shown, name) in [(true, "show"), (false, "hide")] {
                         for button in values(name).iter().filter_map(|key| Button::from_key(key)) {
                             settings.set_shown(button, shown);
@@ -232,6 +234,7 @@ wrap_scheme_handler_factory! {
                     if let Some(engine) = values("engine").first() {
                         settings.set_search_engine(engine);
                     }
+                    settings.end_batch();
                     // Turned on: installed at once. It reads the settings.
                     drop(settings);
                     if install {
@@ -274,9 +277,11 @@ wrap_scheme_handler_factory! {
                 }
                 ("settings", "/remove-engine") if post => {
                     let mut settings = settings::lock();
+                    settings.begin_batch();
                     for keyword in values("keyword") {
                         settings.remove_engine(&keyword);
                     }
+                    settings.end_batch();
                     ("text/plain", "ok".into())
                 }
                 _ => ("text/html", page_html("Not found", r#"<p class="empty">There's no such page.</p>"#, None)),
