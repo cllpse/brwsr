@@ -3,13 +3,18 @@
 //! for sites not opened since brwsr started. A host's favicon goes when
 //! history and bookmarks no longer have the host (see [`Favicons::prune`]):
 //! removing a site from history takes its favicon too.
+//!
+//! Loads, saves and prunes run on a thread of their own: decoding a PNG
+//! and writing it took GPUI's thread time in the middle of drawing, and
+//! a load took the lock while it read from disk. A host asked for shows
+//! its favicon once the load lands and the windows redraw.
 
 use gpui_kit::RenderImage;
 use std::{
     collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
-    sync::{Arc, LazyLock, Mutex, MutexGuard},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, mpsc},
 };
 
 #[derive(Default)]
@@ -18,6 +23,76 @@ pub struct Favicons {
     images: HashMap<String, Arc<RenderImage>>,
     /// Hosts looked for in the profile, and not there.
     missing: HashSet<String>,
+    /// Hosts whose load is under way on the worker thread.
+    pending: HashSet<String>,
+}
+
+/// Work for the favicons thread: read, write, or delete files.
+enum Job {
+    Load(String),
+    Save(String, Arc<RenderImage>),
+    PruneFiles(HashSet<String>),
+}
+
+static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+/// Sends `job` to the favicons thread, starting it on first use.
+fn enqueue(job: Job) {
+    let sender = JOBS.get_or_init(|| {
+        let (sender, jobs) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("brwsr-favicons".into())
+            .spawn(move || {
+                while let Ok(job) = jobs.recv() {
+                    match job {
+                        Job::Load(host) => {
+                            let image = load(&host);
+                            let mut favicons = lock();
+                            // Pruned, or seen on a tab, meanwhile: the
+                            // tab's own is already in.
+                            if !favicons.pending.remove(&host) || favicons.images.contains_key(&host) {
+                                continue;
+                            }
+                            match image {
+                                Some(image) => {
+                                    favicons.images.insert(host, image);
+                                    drop(favicons);
+                                    crate::toolbar::changed();
+                                }
+                                None => {
+                                    favicons.missing.insert(host);
+                                }
+                            }
+                        }
+                        Job::Save(host, image) => {
+                            // Still the tab's favicon in hand, and not
+                            // the one saved already.
+                            let current = lock().images.get(&host).is_some_and(|known| Arc::ptr_eq(known, &image));
+                            let saved = load(&host).is_some_and(|known| known.as_bytes(0) == image.as_bytes(0));
+                            if current && !saved {
+                                save(&host, &image);
+                            }
+                        }
+                        Job::PruneFiles(keep) => {
+                            if let Ok(entries) = fs::read_dir(dir()) {
+                                for entry in entries.flatten() {
+                                    let name = entry.file_name();
+                                    let host = name.to_str().and_then(|name| name.strip_suffix(".png"));
+                                    if host.is_none_or(|host| !keep.contains(host)) {
+                                        let _ = fs::remove_file(entry.path());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("brwsr: favicons are kept in memory only: {error}");
+        }
+        sender
+    });
+    let _ = sender.send(job);
 }
 
 static FAVICONS: LazyLock<Mutex<Favicons>> = LazyLock::new(Mutex::default);
@@ -28,53 +103,40 @@ pub fn lock() -> MutexGuard<'static, Favicons> {
 }
 
 impl Favicons {
-    /// A tab's favicon for `host`: kept, and saved unless it's the one
-    /// saved already.
+    /// A tab's favicon for `host`: kept in memory at once, and saved
+    /// on the worker thread unless it's the one saved already.
     pub fn seen(&mut self, host: &str, image: &Arc<RenderImage>) {
-        let known = self.get(host);
-        if known.as_ref().is_some_and(|known| Arc::ptr_eq(known, image)) {
+        if self.images.get(host).is_some_and(|known| Arc::ptr_eq(known, image)) {
             return;
         }
-        if known.is_none_or(|known| known.as_bytes(0) != image.as_bytes(0)) {
-            save(host, image);
-        }
-        // The tab's own from here on, so the next look is a pointer's.
+        // The tab's own from here on, so the next look is a pointer's,
+        // and a load under way for it lands nowhere.
         self.missing.remove(host);
+        self.pending.remove(host);
         self.images.insert(host.to_string(), image.clone());
+        enqueue(Job::Save(host.to_string(), image.clone()));
     }
 
-    /// `host`'s favicon, from a tab or the profile.
+    /// `host`'s favicon, from a tab or the profile. One not loaded yet
+    /// is `None` this time: its load is under way, and the windows
+    /// redraw when it lands.
     pub fn get(&mut self, host: &str) -> Option<Arc<RenderImage>> {
         if let Some(image) = self.images.get(host) {
             return Some(image.clone());
         }
-        if self.missing.contains(host) {
-            return None;
+        if !self.missing.contains(host) && self.pending.insert(host.to_string()) {
+            enqueue(Job::Load(host.to_string()));
         }
-        let image = load(host);
-        match &image {
-            Some(image) => self.images.insert(host.to_string(), image.clone()),
-            None => {
-                self.missing.insert(host.to_string());
-                None
-            }
-        };
-        image
+        None
     }
 
-    /// Forgets the favicons of hosts not in `keep`, and deletes their files.
+    /// Forgets the favicons of hosts not in `keep`; their files are
+    /// deleted on the worker thread.
     pub fn prune(&mut self, keep: &HashSet<String>) {
         self.images.retain(|host, _| keep.contains(host));
-        let Ok(entries) = fs::read_dir(dir()) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let host = name.to_str().and_then(|name| name.strip_suffix(".png"));
-            if host.is_none_or(|host| !keep.contains(host)) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
+        self.missing.retain(|host| keep.contains(host));
+        self.pending.retain(|host| keep.contains(host));
+        enqueue(Job::PruneFiles(keep.clone()));
     }
 }
 
