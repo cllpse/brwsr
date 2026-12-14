@@ -196,11 +196,18 @@ impl Page {
 }
 
 /// Whether a request to `url` from `page` goes without cookies: an ad or
-/// analytics request, to a site other than the page's.
+/// analytics request, to a site other than the page's. For tests; the
+/// request path parses once and calls `strips_cookies_url`.
+#[cfg(test)]
 pub fn strips_cookies(url: &str, page: &Page) -> bool {
     let Ok(url) = url::Url::parse(url) else {
         return false;
     };
+    strips_cookies_url(&url, page)
+}
+
+/// As `strips_cookies`, from an address parsed once by the caller.
+pub fn strips_cookies_url(url: &url::Url, page: &Page) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };

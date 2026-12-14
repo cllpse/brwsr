@@ -50,7 +50,10 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -471,20 +474,14 @@ wrap_request_context_handler! {
             let kind = request_kind(request.resource_type());
             // Requests count as from the tab's page (like Brave), else from
             // whoever made them (a service worker's site).
-            let page = browser
-                .and_then(|browser| browser.main_frame())
-                .map(|frame| string(&frame.url()))
-                .filter(|url| is_web(url))
-                .or_else(|| request_initiator.map(|origin| origin.to_string()))
-                .unwrap_or_default();
-            let page_site = page_site(&page);
+            let (page, page_site, page_skipped) = page_for(browser, request_initiator);
             // A navigation's site is where it goes: `page` is still the
             // one it leaves.
             let (source, site_skipped) = match kind {
-                None => (&url, skipped(&url)),
-                Some(_) => (&page, page_site.as_ref().is_some_and(|page| settings::ad_block_skips(page.host()))),
+                None => (url.as_str(), skipped(&url)),
+                Some(_) => (page.as_ref(), page_skipped),
             };
-            let method = string(&request.method()).to_ascii_lowercase();
+            let method = string(&request.method());
             let verdict = match engine() {
                 Some(engine) if !site_skipped => verdict(&engine, &url, source, kind, &method),
                 _ => Verdict::Allow,
@@ -492,11 +489,13 @@ wrap_request_context_handler! {
             let gpc = crate::privacy::gpc();
             let no_cookies = kind.is_some()
                 && settings::live(Toggle::StripAdCookies)
-                && page_site.is_some_and(|page| crate::privacy::strips_cookies(&url, &page));
+                && page_site.as_ref().is_some_and(|page| {
+                    url::Url::parse(&url).is_ok_and(|parsed| crate::privacy::strips_cookies_url(&parsed, page))
+                });
             match verdict {
                 Verdict::Block => Some(BlockRequest::new()),
                 // Loading a page again would drop a form's data.
-                Verdict::Rewrite(url) if kind.is_none() && method == "get" => {
+                Verdict::Rewrite(url) if kind.is_none() && method.eq_ignore_ascii_case("get") => {
                     Some(ReloadClean::new(url))
                 }
                 Verdict::Rewrite(url) => Some(ChangeRequest::new(Some(url), gpc, no_cookies)),
@@ -509,24 +508,67 @@ wrap_request_context_handler! {
 
 thread_local! {
     static CONTEXT: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
-    /// The page the last request on CEF's IO thread came from, worked out:
-    /// a page makes its requests many in a row, which needn't each parse
-    /// its address again.
-    static LAST_PAGE: RefCell<Option<(String, Option<Rc<Page>>)>> = const { RefCell::new(None) };
+    /// Each tab's page as worked out for its requests: a page makes its
+    /// requests many in a row, which needn't each read its address from
+    /// CEF, parse it, and look its site up. Keyed by browser id, as
+    /// tabs interleave their requests.
+    static PAGES: RefCell<HashMap<i32, PageEntry>> = RefCell::new(HashMap::new());
+    /// Whether ad blocking is off for a page, by its address and the
+    /// settings' generation.
+    static SKIPPED: RefCell<HashMap<(String, u64), bool>> = RefCell::new(HashMap::new());
 }
 
-/// `page`'s host and site, from `LAST_PAGE` when it's the same page.
-fn page_site(page: &str) -> Option<Rc<Page>> {
-    LAST_PAGE.with_borrow_mut(|last| {
-        if let Some((url, site)) = last
-            && url == page
-        {
-            return site.clone();
+struct PageEntry {
+    url: Rc<str>,
+    page: Option<Rc<Page>>,
+    skipped: bool,
+}
+
+/// How many tabs' pages are kept; forgotten all at once beyond.
+const PAGES_KEPT: usize = 64;
+/// How many pages' skipped marks are kept; forgotten all at once beyond.
+const SKIPPED_KEPT: usize = 256;
+
+/// Whether `value` is `text`, without allocating `value` as a string.
+fn cef_str_eq(value: &CefStringUserfree, text: &str) -> bool {
+    CefString::from(value).as_slice().is_some_and(|slice| slice.iter().copied().eq(text.encode_utf16()))
+}
+
+/// The tab's page for a request: its address, its parsed page, and
+/// whether ad blocking is off for its site. From the cache when the
+/// tab's main frame still shows that page.
+fn page_for(browser: Option<&mut Browser>, initiator: Option<&CefString>) -> (Rc<str>, Option<Rc<Page>>, bool) {
+    let browser_id = browser.as_deref().map(|browser| browser.identifier());
+    if let Some(id) = browser_id {
+        let hit = PAGES.with_borrow(|pages| {
+            pages.get(&id).and_then(|entry| {
+                browser.as_deref()?.main_frame().is_some_and(|frame| cef_str_eq(&frame.url(), &entry.url)).then(|| {
+                    (entry.url.clone(), entry.page.clone(), entry.skipped)
+                })
+            })
+        });
+        if let Some(hit) = hit {
+            return hit;
         }
-        let site = Page::new(page).map(Rc::new);
-        *last = Some((page.to_string(), site.clone()));
-        site
-    })
+    }
+    let url: Rc<str> = browser
+        .and_then(|browser| browser.main_frame())
+        .map(|frame| string(&frame.url()))
+        .filter(|url| is_web(url))
+        .or_else(|| initiator.map(|origin| origin.to_string()))
+        .unwrap_or_default()
+        .into();
+    let page = Page::new(&url).map(Rc::new);
+    let skipped = page.as_ref().is_some_and(|page| settings::ad_block_skips(page.host()));
+    if let Some(id) = browser_id {
+        PAGES.with_borrow_mut(|pages| {
+            if pages.len() >= PAGES_KEPT {
+                pages.clear();
+            }
+            pages.insert(id, PageEntry { url: url.clone(), page: page.clone(), skipped });
+        });
+    }
+    (url, page, skipped)
 }
 
 /// The request context for tabs: the global one (same profile, cookies and
@@ -708,13 +750,26 @@ fn json(value: impl serde::Serialize) -> String {
     serde_json::to_string(&value).unwrap_or_else(|_| "null".into())
 }
 
-/// Whether blocking is off for `page`'s site, in the settings.
+/// Whether blocking is off for `page`'s site, in the settings: worked
+/// out once per page and settings generation (see `SKIPPED`).
 fn skipped(page: &str) -> bool {
-    url::Url::parse(page)
-        .ok()
-        .and_then(|page| page.host_str().map(settings::ad_block_skips))
-        .unwrap_or(false)
+    let key = (page.to_string(), settings::generation());
+    SKIPPED.with_borrow_mut(|skipped| {
+        if let Some(skipped) = skipped.get(&key) {
+            return *skipped;
+        }
+        let off = url::Url::parse(page)
+            .ok()
+            .and_then(|page| page.host_str().map(settings::ad_block_skips))
+            .unwrap_or(false);
+        if skipped.len() >= SKIPPED_KEPT {
+            skipped.clear();
+        }
+        skipped.insert(key, off);
+        off
+    })
 }
+
 
 /// What the lists say to do on `url`, and whether to look for what their
 /// generic rules name by class or id there: only with `generic_hiding`, and
