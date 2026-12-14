@@ -432,6 +432,9 @@ pub struct BrowserWindow {
     /// The floating toolbar's distance from the window's edge, on its way
     /// to its place (see `floating.rs`).
     slide: crate::floating::Tween,
+    /// Whether the window was active at the last draw: a change snaps
+    /// the toolbar in or out at once instead of animating it.
+    was_active: bool,
     /// The settings as of their generation, for the per-frame reads.
     settings_snapshot: Option<SettingsSnapshot>,
     _observe: Subscription,
@@ -453,6 +456,7 @@ impl BrowserWindow {
             tooltip_overlay: Overlay::new(),
             tooltip: None,
             slide: crate::floating::Tween::new(FLOATING_EDGE),
+            was_active: window.is_window_active(),
             settings_snapshot: None,
             _observe: observe,
         }
@@ -644,14 +648,20 @@ impl Render for BrowserWindow {
                 0.
             };
             let hidden = show == Show::Hide && browser.read(cx).hiding.hidden();
-            let (to, motion) = if hidden || !window.is_window_active() {
+            let active = window.is_window_active();
+            // No animation for leaving or coming back: the toolbar is
+            // simply gone while unfocused, and simply there on return.
+            // Animating it in both directions only delayed both.
+            let focus_changed = active != self.was_active;
+            self.was_active = active;
+            let (to, motion) = if hidden || !active {
                 (-(height + SHADOW_REACH), motion::CLOSE)
             } else {
                 let to = floating_offset(lift, height, window.viewport_size().height / px(1.));
                 (to, if self.slide.target() < 0. { motion::OPEN } else { motion::RESIZE })
             };
             let now = Instant::now();
-            let at = self.slide.at(to, motion, now, cx.reduce_motion());
+            let at = self.slide.at(to, motion, now, cx.reduce_motion() || focus_changed);
             if self.slide.moving(now) {
                 window.request_animation_frame();
             }
