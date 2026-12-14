@@ -653,6 +653,14 @@ wrap_load_handler! {
                 }
                 scripts.run(frame, &url);
                 let id = CefString::from(&frame.identifier()).to_string();
+                if crate::perf::enabled() && let Some(browser) = browser.as_deref() {
+                    let tab_host = if main {
+                        host_of(&url)
+                    } else {
+                        browser.main_frame().and_then(|frame| host_of(&CefString::from(&frame.url()).to_string()))
+                    };
+                    crate::perf::renderer_document(browser.identifier(), &id, main, tab_host, host_of(&url));
+                }
                 self.handlers.send(move |state| {
                     let was = (state.audible.any(), state.video.any());
                     state.audible.loading(&id, main);

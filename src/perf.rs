@@ -300,6 +300,18 @@ pub fn tab_closed(id: usize) {
     });
 }
 
+/// Record where a renderer has hosted a document. Keep the history in the
+/// log: a renderer can outlive a navigation or be shared by multiple tabs.
+pub fn renderer_document(tab: i32, frame: &str, main: bool, tab_host: Option<String>, host: Option<String>) {
+    // CEF encodes Chromium's child ID in hex before the frame token.
+    let Some(child) = frame.split_once('-').and_then(|(child, _)| u32::from_str_radix(child, 16).ok()) else {
+        return;
+    };
+    with(|stats| stats.event("renderer_document", json!({
+        "child": child, "browser": tab, "main": main, "tab_host": tab_host, "host": host,
+    })));
+}
+
 /// What happened since the last sample written.
 #[derive(Default)]
 struct Interval {
@@ -446,6 +458,7 @@ struct Sampler {
 
 struct Process {
     kind: String,
+    renderer_child: Option<u32>,
     found_at: Instant,
     /// CPU time at the last sample, in clock ticks.
     ticks: u64,
@@ -461,6 +474,7 @@ impl Process {
     fn new(kind: String, ticks: u64) -> Self {
         Self {
             kind,
+            renderer_child: None,
             found_at: Instant::now(),
             ticks,
             memory: 0,
@@ -871,6 +885,7 @@ impl Sampler {
         };
         let mut kinds: HashMap<String, Usage> = HashMap::new();
         let mut gone = Vec::new();
+        let mut renderers = Vec::new();
         for (&pid, process) in &mut self.processes {
             let Some(stat) = Stat::read(&format!("/proc/{pid}/stat")) else {
                 gone.push(pid);
@@ -878,7 +893,13 @@ impl Sampler {
             };
             let usage = kinds.entry(process.kind.clone()).or_default();
             usage.count += 1;
-            usage.cpu += stat.ticks.saturating_sub(process.ticks) as f64 / self.hz / dt * 100.;
+            let cpu = stat.ticks.saturating_sub(process.ticks) as f64 / self.hz / dt * 100.;
+            usage.cpu += cpu;
+            if process.kind == "renderer" {
+                let child = process.renderer_child.or_else(|| renderer_child(pid));
+                process.renderer_child = child;
+                renderers.push((pid, child, round(cpu, 2)));
+            }
             process.ticks = stat.ticks;
             usage.memory += process.memory;
             for (engine, share) in busy(pid) {
@@ -892,6 +913,10 @@ impl Sampler {
         for pid in gone {
             self.processes.remove(&pid);
         }
+        renderers.sort_unstable_by_key(|&(pid, _, _)| pid);
+        let renderers: Vec<_> = renderers.into_iter().map(|(pid, child, cpu)| {
+            json!({"pid": pid, "child": child, "cpu": cpu})
+        }).collect();
         let processes: Map<String, Value> = kinds
             .iter()
             .map(|(kind, usage)| (kind.clone(), usage.json()))
@@ -997,6 +1022,7 @@ impl Sampler {
             },
             "main": main,
             "processes": processes,
+            "renderers": renderers,
             "threads": threads,
             "compositor": compositor,
             "system": system,
@@ -1095,6 +1121,14 @@ fn process_kind(pid: i32) -> String {
         }
         _ => kind,
     }
+}
+
+fn renderer_child(pid: i32) -> Option<u32> {
+    // Chromium's zygote may expose only its original command line. Leave
+    // the child ID unknown in that case; never substitute a namespace PID.
+    read(format!("/proc/{pid}/cmdline"))?
+        .split(|c: char| c == '\0' || c.is_ascii_whitespace())
+        .find_map(|arg| arg.strip_prefix("--renderer-client-id=")?.parse().ok())
 }
 
 /// Each thread of a process: id, name and CPU time in clock ticks.
