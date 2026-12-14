@@ -127,7 +127,7 @@ struct PastGroup {
 
 /// Prepares `history` for suggesting with `searcher`: pages that
 /// aren't searches, folded, and past searches grouped by their terms.
-pub fn prepare(history: &[Visited], searcher: &Searcher) -> Prepared {
+pub fn prepare(history: &[&Visited], searcher: &Searcher) -> Prepared {
     let mut pages = Vec::new();
     let mut searches: HashMap<String, PastGroup> = HashMap::new();
     for entry in history {
@@ -162,7 +162,7 @@ pub fn prepare(history: &[Visited], searcher: &Searcher) -> Prepared {
 /// a build reads a history that isn't changing under it.
 static PREPARED: Mutex<Option<(u64, usize, Arc<Prepared>)>> = Mutex::new(None);
 
-pub fn cached(history: &[Visited], generation: u64, searcher: &Arc<Searcher>) -> Arc<Prepared> {
+pub fn cached(history: &[&Visited], generation: u64, searcher: &Arc<Searcher>) -> Arc<Prepared> {
     let key = Arc::as_ptr(searcher) as usize;
     if let Ok(mut slot) = PREPARED.lock() {
         if let Some((seen_generation, seen_key, prepared)) = &*slot
@@ -734,11 +734,16 @@ mod tests {
     }
 
     fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Suggestions {
-        super::suggest(text, complete, history, now, &searcher())
+        let searcher = searcher();
+        let refs: Vec<_> = history.iter().collect();
+        let prepared = super::prepare(&refs, &searcher);
+        super::suggest_prepared(text, complete, &prepared, now, &searcher)
     }
 
     fn most_visited(history: &[Visited], now: u64) -> Vec<Suggestion> {
-        super::most_visited(history, now, &searcher())
+        let refs: Vec<_> = history.iter().collect();
+        let prepared = super::prepare(&refs, &searcher());
+        super::most_visited_prepared(&prepared, now)
     }
 
     fn to_url(text: &str) -> String {

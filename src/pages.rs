@@ -364,8 +364,8 @@ enum Cell<'a> {
 
 fn history_page(library: &Library) -> String {
     let rows: Vec<_> = library
-        .history
-        .iter()
+        .history()
+        .into_iter()
         .rev()
         .map(|entry| {
             Row::new(
@@ -898,7 +898,8 @@ fn keys(settings: &Settings) -> String {
 
 /// The sites visited most, a tile each with its favicon, for a new tab.
 fn new_tab_page(library: &Library, searcher: &engines::Searcher) -> String {
-    let prepared = crate::suggest::prepare(&library.history, searcher);
+    let history = library.history();
+    let prepared = crate::suggest::prepare(&history, searcher);
     let sites = crate::suggest::most_visited_prepared(&prepared, library::now());
     let mut tiles = String::new();
     for site in &sites {

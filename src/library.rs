@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
     sync::{
@@ -69,9 +69,23 @@ pub struct Bookmark {
     pub added: u64,
 }
 
+/// One history slot, in a doubly linked list by recency: the least
+/// recently visited first. A HashMap from address to slot makes a
+/// visit a lookup and a relink, not a scan and a shift of the whole
+/// history (10,000 pages at the limit).
+struct Node {
+    entry: Option<Visited>,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
 pub struct Library {
-    /// The least recently visited first.
-    pub history: Vec<Visited>,
+    nodes: Vec<Node>,
+    index: HashMap<String, usize>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    live: usize,
     /// The oldest first.
     pub bookmarks: Vec<Bookmark>,
     /// Whether history's changes are saved (not in tests, nor incognito).
@@ -79,6 +93,9 @@ pub struct Library {
     /// Bumped on every history change: the prepared history for
     /// suggestions (see `suggest::cached`) is rebuilt when it moves.
     generation: u64,
+    /// Bumped on every bookmarks change (here or read from disk): the
+    /// toolbar's bookmarked mark is cached against it per frame.
+    bookmarks_generation: u64,
     /// Whether bookmarks' changes are saved (not in tests), and the time of
     /// their file as last read or saved here, and when that was looked at.
     keep_bookmarks: bool,
@@ -87,17 +104,12 @@ pub struct Library {
 }
 
 static LIBRARY: LazyLock<Mutex<Library>> = LazyLock::new(|| {
-    let mut library = Library {
-        history: read(HISTORY_FILE),
-        bookmarks: Vec::new(),
-        // Incognito reads history, for suggestions, but saves none (see
-        // incognito.rs). Its bookmarks are saved, as Chrome's are.
-        persist: !crate::incognito::on(),
-        generation: 0,
-        keep_bookmarks: true,
-        bookmarks_time: None,
-        bookmarks_looked: None,
-    };
+    let mut library = Library::blank();
+    library.load_history(read(HISTORY_FILE));
+    // Incognito reads history, for suggestions, but saves none (see
+    // incognito.rs). Its bookmarks are saved, as Chrome's are.
+    library.persist = !crate::incognito::on();
+    library.keep_bookmarks = true;
     library.refresh_bookmarks();
     library.expire(now());
     Mutex::new(library)
@@ -131,8 +143,11 @@ pub fn save_history_now() {
     if !HISTORY_CHANGED.swap(false, Ordering::SeqCst) {
         return;
     }
-    // Put into words with the lock held, and written without it.
-    let bytes = serde_json::to_vec(&LIBRARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).history);
+    // Snapshot with the lock held (a clone), put into words and
+    // written without it: serializing 10,000 pages took ~1.8 ms under
+    // the lock (measured 2026-12-13), and GPUI's thread waits on it.
+    let history = LIBRARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).history().into_iter().cloned().collect::<Vec<_>>();
+    let bytes = serde_json::to_vec(&history);
     match bytes {
         Ok(bytes) => write_bytes(HISTORY_FILE, &bytes),
         Err(error) => eprintln!("brwsr: can't save {HISTORY_FILE}: {error}"),
@@ -165,36 +180,137 @@ impl Library {
         self.generation
     }
 
+    /// An empty library, for `LIBRARY` and tests to fill.
+    fn blank() -> Self {
+        Self {
+            nodes: Vec::new(),
+            index: HashMap::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+            live: 0,
+            bookmarks: Vec::new(),
+            persist: false,
+            generation: 0,
+            bookmarks_generation: 0,
+            keep_bookmarks: true,
+            bookmarks_time: None,
+            bookmarks_looked: None,
+        }
+    }
+
+    /// Links `entries` in, least recently visited first, as saved.
+    fn load_history(&mut self, entries: Vec<Visited>) {
+        for entry in entries {
+            let slot = self.slot_for(entry.url.clone());
+            self.nodes[slot].entry = Some(entry);
+            self.link_tail(slot);
+            self.live += 1;
+        }
+    }
+
+    /// History's pages, least recently visited first.
+    pub fn history(&self) -> Vec<&Visited> {
+        let mut entries = Vec::with_capacity(self.live);
+        let mut slot = self.head;
+        while let Some(at) = slot {
+            let node = &self.nodes[at];
+            if let Some(entry) = &node.entry {
+                entries.push(entry);
+            }
+            slot = node.next;
+        }
+        entries
+    }
+
+    /// A slot for a page: its own if it has one, else a free or new one.
+    fn slot_for(&mut self, url: String) -> usize {
+        if let Some(slot) = self.index.get(&url).copied() {
+            return slot;
+        }
+        let slot = match self.free.pop() {
+            Some(slot) => slot,
+            None => {
+                self.nodes.push(Node { entry: None, prev: None, next: None });
+                self.nodes.len() - 1
+            }
+        };
+        self.index.insert(url, slot);
+        slot
+    }
+
+    /// Links `slot` in at the tail (most recently visited).
+    fn link_tail(&mut self, slot: usize) {
+        self.nodes[slot].prev = self.tail;
+        self.nodes[slot].next = None;
+        match self.tail {
+            Some(tail) => self.nodes[tail].next = Some(slot),
+            None => self.head = Some(slot),
+        }
+        self.tail = Some(slot);
+    }
+
+    /// Unlinks `slot` from the list; its page stays in the slot.
+    fn unlink(&mut self, slot: usize) {
+        let (prev, next) = (self.nodes[slot].prev, self.nodes[slot].next);
+        match prev {
+            Some(prev) => self.nodes[prev].next = next,
+            None => self.head = next,
+        }
+        match next {
+            Some(next) => self.nodes[next].prev = prev,
+            None => self.tail = prev,
+        }
+        self.nodes[slot].prev = None;
+        self.nodes[slot].next = None;
+    }
+
+    /// Forgets `slot`'s page: unlinks it and frees the slot.
+    fn forget(&mut self, slot: usize) {
+        self.unlink(slot);
+        if let Some(entry) = self.nodes[slot].entry.take() {
+            self.index.remove(&entry.url);
+            self.live -= 1;
+        }
+        self.free.push(slot);
+    }
+
     /// Records a visit to `url`, `typed` if it came from the address field.
     pub fn visit(&mut self, url: &str, title: &str, typed: bool) {
         let now = now();
-        let mut entry = match self.history.iter().position(|entry| entry.url == url) {
-            Some(ix) => {
-                let mut entry = self.history.remove(ix);
-                entry.last = now;
-                entry.visits += 1;
-                if !title.is_empty() {
-                    entry.title = title.to_string();
-                }
-                entry
-            }
-            None => Visited {
+        let slot = self.slot_for(url.to_string());
+        let is_new = self.nodes[slot].entry.is_none();
+        {
+            let entry = self.nodes[slot].entry.get_or_insert_with(|| Visited {
                 url: url.to_string(),
                 title: title.to_string(),
                 first: now,
                 last: now,
-                visits: 1,
+                visits: 0,
                 typed: 0,
                 recent: Vec::new(),
-            },
-        };
-        entry.typed += typed as u32;
-        entry.recent.push(now);
-        let extra = entry.recent.len().saturating_sub(RECENT_VISITS);
-        entry.recent.drain(..extra);
-        self.history.push(entry);
-        let extra = self.history.len().saturating_sub(HISTORY_LIMIT);
-        self.history.drain(..extra);
+            });
+            entry.last = now;
+            entry.visits += 1;
+            if !title.is_empty() {
+                entry.title = title.to_string();
+            }
+            entry.typed += typed as u32;
+            entry.recent.push(now);
+            let extra = entry.recent.len().saturating_sub(RECENT_VISITS);
+            entry.recent.drain(..extra);
+        }
+        if is_new {
+            self.live += 1;
+        } else {
+            self.unlink(slot);
+        }
+        self.link_tail(slot);
+        while self.live > HISTORY_LIMIT
+            && let Some(head) = self.head
+        {
+            self.forget(head);
+        }
         self.generation += 1;
         self.save_history();
         self.expire(now);
@@ -204,9 +320,14 @@ impl Library {
     /// as brwsr starts, and as pages are visited, which finds them at the
     /// front, the least recently visited first.
     fn expire(&mut self, now: u64) {
-        let old = self.history.iter().take_while(|entry| entry.last + KEEP_FOR < now).count();
-        if old > 0 {
-            self.history.drain(..old);
+        let mut expired = false;
+        while let Some(head) = self.head
+            && self.nodes[head].entry.as_ref().is_some_and(|entry| entry.last + KEEP_FOR < now)
+        {
+            self.forget(head);
+            expired = true;
+        }
+        if expired {
             self.generation += 1;
             self.save_history();
             self.prune_favicons();
@@ -215,7 +336,8 @@ impl Library {
 
     /// The title of `url`, a page visited, came in or changed.
     pub fn retitle(&mut self, url: &str, title: &str) {
-        if let Some(entry) = self.history.iter_mut().rev().find(|entry| entry.url == url)
+        if let Some(slot) = self.index.get(url).copied()
+            && let Some(entry) = self.nodes[slot].entry.as_mut()
             && !title.is_empty()
             && entry.title != title
         {
@@ -226,7 +348,12 @@ impl Library {
     }
 
     pub fn visited(&self, url: &str) -> Option<&Visited> {
-        self.history.iter().find(|entry| entry.url == url)
+        self.index.get(url).and_then(|slot| self.nodes[*slot].entry.as_ref())
+    }
+
+    /// The bookmarks' generation: bumped on every change to them.
+    pub fn bookmarks_generation(&self) -> u64 {
+        self.bookmarks_generation
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -246,13 +373,19 @@ impl Library {
                 added: now(),
             }),
         }
+        self.bookmarks_generation += 1;
         self.save_bookmarks();
     }
 
     pub fn remove_history(&mut self, urls: &[String]) {
-        let before = self.history.len();
-        self.history.retain(|entry| !urls.contains(&entry.url));
-        if self.history.len() != before {
+        let mut removed = false;
+        for url in urls {
+            if let Some(slot) = self.index.get(url).copied() {
+                self.forget(slot);
+                removed = true;
+            }
+        }
+        if removed {
             self.generation += 1;
         }
         self.save_history();
@@ -261,14 +394,18 @@ impl Library {
 
     pub fn remove_bookmarks(&mut self, urls: &[String]) {
         self.refresh_bookmarks();
+        let before = self.bookmarks.len();
         self.bookmarks.retain(|bookmark| !urls.contains(&bookmark.url));
+        if self.bookmarks.len() != before {
+            self.bookmarks_generation += 1;
+        }
         self.save_bookmarks();
         self.prune_favicons();
     }
 
     /// The hosts of history's pages and the bookmarks.
     pub fn hosts(&self) -> HashSet<String> {
-        let urls = self.history.iter().map(|entry| &entry.url);
+        let urls = self.history().into_iter().map(|entry| &entry.url);
         urls.chain(self.bookmarks.iter().map(|bookmark| &bookmark.url))
             .filter_map(|url| url::Url::parse(url).ok()?.host_str().map(str::to_string))
             .collect()
@@ -320,6 +457,7 @@ impl Library {
         if time != self.bookmarks_time {
             self.bookmarks_time = time;
             self.bookmarks = read(BOOKMARKS_FILE);
+            self.bookmarks_generation += 1;
         }
     }
 }
@@ -369,14 +507,7 @@ pub fn now() -> u64 {
 #[cfg(test)]
 impl Library {
     pub fn in_memory() -> Self {
-        Self {
-            history: Vec::new(),
-            bookmarks: Vec::new(),
-            persist: false,
-            keep_bookmarks: false,
-            bookmarks_time: None,
-            bookmarks_looked: None,
-        }
+        Self { keep_bookmarks: false, ..Self::blank() }
     }
 }
 
@@ -393,7 +524,7 @@ mod tests {
         // Titles can come in after other pages' visits.
         library.retitle("https://b.example/", "B");
         library.visit("https://a.example/", "A again", false);
-        let urls: Vec<_> = library.history.iter().map(|entry| entry.url.as_str()).collect();
+        let urls: Vec<_> = library.history().iter().map(|entry| entry.url.as_str()).collect();
         assert_eq!(urls, ["https://b.example/", "https://c.example/", "https://a.example/"]);
         let a = library.visited("https://a.example/").unwrap();
         assert_eq!((a.visits, a.typed, a.recent.len(), a.title.as_str()), (2, 1, 2, "A again"));
@@ -407,9 +538,10 @@ mod tests {
         let mut library = Library::in_memory();
         library.visit("https://old.example/", "Old", false);
         library.visit("https://new.example/", "New", false);
-        library.history[0].last -= KEEP_FOR + 1;
+        let first = library.head.unwrap();
+        library.nodes[first].entry.as_mut().unwrap().last -= KEEP_FOR + 1;
         library.expire(now());
-        let urls: Vec<_> = library.history.iter().map(|entry| entry.url.as_str()).collect();
+        let urls: Vec<_> = library.history().iter().map(|entry| entry.url.as_str()).collect();
         assert_eq!(urls, ["https://new.example/"]);
     }
 
