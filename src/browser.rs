@@ -432,6 +432,8 @@ pub struct BrowserWindow {
     /// The floating toolbar's distance from the window's edge, on its way
     /// to its place (see `floating.rs`).
     slide: crate::floating::Tween,
+    /// The settings as of their generation, for the per-frame reads.
+    settings_snapshot: Option<SettingsSnapshot>,
     _observe: Subscription,
 }
 
@@ -451,6 +453,7 @@ impl BrowserWindow {
             tooltip_overlay: Overlay::new(),
             tooltip: None,
             slide: crate::floating::Tween::new(FLOATING_EDGE),
+            settings_snapshot: None,
             _observe: observe,
         }
     }
@@ -475,8 +478,8 @@ impl BrowserWindow {
     /// for `TOOLTIP_DELAY`, above the page; it lets the pointer's input
     /// through to the page.
     fn render_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = settings::lock()
-            .is_on(Toggle::Tooltips)
+        let tooltips = refresh_snapshot(&mut self.settings_snapshot).tooltips;
+        let text = tooltips
             .then(|| self.browser.read(cx).active_view().map(|view| view.read(cx).tooltip()))
             .flatten()
             .filter(|text| !text.trim().is_empty());
@@ -587,13 +590,13 @@ impl Render for BrowserWindow {
             self.menu_overlay.hide();
         }
         let (at_bottom, floats, show, place, shrinks) = {
-            let settings = settings::lock();
+            let snapshot = refresh_snapshot(&mut self.settings_snapshot);
             (
-                settings.position() == Position::Bottom,
-                settings.floats(),
-                settings.show(),
-                settings.toolbar_key(),
-                settings.shrinks(),
+                snapshot.position == Position::Bottom,
+                snapshot.floats,
+                snapshot.show,
+                snapshot.toolbar_key,
+                snapshot.shrinks,
             )
         };
         let toolbar = (!page_fullscreen).then(|| {
@@ -817,6 +820,12 @@ pub struct Browser {
     last_session: Option<Session>,
     /// The tabs as last saved, to save them again only when they change.
     saved_session: Session,
+    /// The settings as of their generation, for the per-frame reads.
+    settings_snapshot: Option<SettingsSnapshot>,
+    /// The active tab's bookmarked mark, against its address and the
+    /// bookmarks' generation: scanning the bookmarks each frame cost
+    /// more than the mark is worth.
+    bookmark_cache: Option<(Arc<str>, u64, bool)>,
     /// The tabs' addresses and which is in front as last checked: a
     /// cheap fingerprint (pointer clones) so most notifies skip
     /// building and comparing a Session of strings.
@@ -973,6 +982,8 @@ impl Browser {
             saved_session: Session::default(),
             session_urls: Vec::new(),
             session_active: 0,
+            settings_snapshot: None,
+            bookmark_cache: None,
             parked: Vec::new(),
             active_hovered: false,
             grab_hovered: false,
@@ -1156,12 +1167,19 @@ impl Browser {
 
     /// The host of the tab in front's page, where it is a web site's:
     /// the site per-site choices (dark pages) are saved for.
-    fn active_host(&self, cx: &App) -> Option<String> {
+    fn active_host(&self, cx: &App) -> Option<Arc<str>> {
+        // The view's page host, as its address last changed: parsing
+        // the address again each frame to find it cost more.
+        if let Some(view) = self.active_view() {
+            let view = view.read(cx);
+            let url = view.url();
+            return (url.starts_with("http://") || url.starts_with("https://")).then(|| view.page_host()).flatten();
+        }
         let url = self.tabs.get(self.active)?.url(cx)?;
         Url::parse(&url)
             .ok()
             .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .and_then(|url| url.host_str().map(str::to_string))
+            .and_then(|url| url.host_str().map(Arc::from))
     }
 
     /// Keeps the display awake while the tab in front plays a video. Called
@@ -2582,7 +2600,20 @@ impl Browser {
         let text = if strong { look.text_strong } else { look.text };
         let accent = look.accent;
         let url = self.bookmarkable_url(cx);
-        let bookmarked = url.as_ref().is_some_and(|url| library::lock().is_bookmarked(url));
+        let bookmarked = match &url {
+            Some(url) => {
+                let generation = library::lock().bookmarks_generation();
+                match &self.bookmark_cache {
+                    Some((seen_url, seen_generation, seen)) if Arc::ptr_eq(seen_url, url) && *seen_generation == generation => *seen,
+                    _ => {
+                        let found = library::lock().is_bookmarked(url);
+                        self.bookmark_cache = Some((url.clone(), generation, found));
+                        found
+                    }
+                }
+            }
+            None => false,
+        };
         let bookmark = div()
             .id("bookmark")
             .group("bookmark")
@@ -3293,8 +3324,11 @@ impl Render for Browser {
             tab.fresh = false;
         }
         // Another search engine chosen: the field's hint names it.
-        let engine = settings::lock().search_engine().to_string();
-        if engine != self.search_engine {
+        let engine = {
+            let snapshot = refresh_snapshot(&mut self.settings_snapshot);
+            (snapshot.search_engine != self.search_engine).then(|| snapshot.search_engine.clone())
+        };
+        if let Some(engine) = engine {
             self.search_engine = engine;
             let hint = placeholder(&Searcher::current().engine().name);
             self.address.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
@@ -3317,15 +3351,21 @@ impl Render for Browser {
         // instead of rising, the same while the page keeps something under it
         // (see `floating.rs`).
         let (floats, small_mode) = {
-            let settings = settings::lock();
-            let under = settings.shrinks()
+            let (snapshot_floats, snapshot_shrinks, snapshot_show) = {
+                let snapshot = refresh_snapshot(&mut self.settings_snapshot);
+                (snapshot.floats, snapshot.shrinks, snapshot.show)
+            };
+            let under = snapshot_shrinks
                 && self.active_view().is_some_and(|view| view.read(cx).lift() > 0.);
-            (settings.floats(), settings.floats() && (settings.show() == Show::Small || under))
+            (snapshot_floats, snapshot_floats && (snapshot_show == Show::Small || under))
         };
         let full = !small_mode || self.toolbar_hovered || self.address_focused(window, cx);
         self.small = false;
         let active_host = self.active_host(cx);
-        let shown = Shown::read(active_host.as_deref());
+        let shown = {
+            let snapshot = refresh_snapshot(&mut self.settings_snapshot);
+            Shown::read(active_host.as_deref(), snapshot)
+        };
         let (left, right) = (shown.left(), shown.right());
         // Inactive tabs share what the active tab leaves of the middle pill.
         let widest = toolbar_width(window.viewport_size().width / px(1.), floats);
@@ -3556,7 +3596,7 @@ impl Render for Browser {
                                 .and_then(|view| Url::parse(&view.read(cx).url()).ok())
                                 .filter(|url| matches!(url.scheme(), "http" | "https"))
                                 .and_then(|url| url.host_str().map(str::to_string));
-                            let skipped = host.as_deref().is_some_and(|host| settings::lock().skips_ad_block(host));
+                            let skipped = host.as_deref().is_some_and(settings::ad_block_skips);
                             let glyph = if skipped { Icon::AdBlockOff } else { Icon::AdBlock };
                             this.child(icon_button("ad-block-site", glyph, host.is_some(), &look).on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -3709,6 +3749,63 @@ impl Render for Browser {
     }
 }
 
+/// The settings the toolbar reads each frame, as of their generation:
+/// taken under the lock once per change, not per frame.
+struct SettingsSnapshot {
+    generation: u64,
+    search_engine: String,
+    position: Position,
+    show: Show,
+    toolbar_key: &'static str,
+    floats: bool,
+    shrinks: bool,
+    tooltips: bool,
+    back: bool,
+    forward: bool,
+    reload: bool,
+    close_tab: bool,
+    bookmark_tab: bool,
+    new_tab: bool,
+    dark_pages_button: bool,
+    ad_block_site_button: bool,
+    ad_block: bool,
+    downloads_button: bool,
+    bookmarks: bool,
+    history: bool,
+}
+
+/// `cache` refreshed if the settings moved since it was taken.
+fn refresh_snapshot(cache: &mut Option<SettingsSnapshot>) -> &SettingsSnapshot {
+    let generation = settings::generation();
+    if cache.as_ref().is_some_and(|snapshot| snapshot.generation == generation) {
+        return cache.as_ref().unwrap();
+    }
+    let settings = settings::lock();
+    *cache = Some(SettingsSnapshot {
+        generation,
+        search_engine: settings.search_engine().to_string(),
+        position: settings.position(),
+        show: settings.show(),
+        toolbar_key: settings.toolbar_key(),
+        floats: settings.floats(),
+        shrinks: settings.shrinks(),
+        tooltips: settings.is_on(Toggle::Tooltips),
+        back: settings.shown(Button::Back),
+        forward: settings.shown(Button::Forward),
+        reload: settings.shown(Button::Reload),
+        close_tab: settings.shown(Button::CloseTab),
+        bookmark_tab: settings.shown(Button::BookmarkTab),
+        new_tab: settings.shown(Button::NewTab),
+        dark_pages_button: settings.shown(Button::DarkPages),
+        ad_block_site_button: settings.shown(Button::AdBlockSite),
+        ad_block: settings.is_on(Toggle::AdBlock),
+        downloads_button: settings.shown(Button::Downloads),
+        bookmarks: settings.shown(Button::Bookmarks),
+        history: settings.shown(Button::History),
+    });
+    cache.as_ref().unwrap()
+}
+
 /// Which of the toolbar's buttons show (see `settings.rs`), read as the
 /// toolbar draws.
 #[derive(Clone, Copy)]
@@ -3736,27 +3833,25 @@ struct Shown {
 }
 
 impl Shown {
-    fn read(active_host: Option<&str>) -> Self {
-        let incognito = crate::incognito::on();
-        let settings = settings::lock();
+    fn read(active_host: Option<&str>, snapshot: &SettingsSnapshot) -> Self {
         let downloads = downloads::lock();
         Self {
-            back: settings.shown(Button::Back),
-            forward: settings.shown(Button::Forward),
-            reload: settings.shown(Button::Reload),
-            close_tab: settings.shown(Button::CloseTab),
-            bookmark_tab: settings.shown(Button::BookmarkTab),
-            new_tab: settings.shown(Button::NewTab),
+            back: snapshot.back,
+            forward: snapshot.forward,
+            reload: snapshot.reload,
+            close_tab: snapshot.close_tab,
+            bookmark_tab: snapshot.bookmark_tab,
+            new_tab: snapshot.new_tab,
             // Shown only under a dark theme, where forcing dark
             // mode is available (see dark.rs).
-            dark_pages: settings.shown(Button::DarkPages) && crate::dark::available(),
+            dark_pages: snapshot.dark_pages_button && crate::dark::available(),
             dark: crate::dark::on_for_host(active_host),
-            ad_block_site: settings.shown(Button::AdBlockSite) && settings.is_on(Toggle::AdBlock),
-            downloads: settings.shown(Button::Downloads) && !downloads.is_empty(),
+            ad_block_site: snapshot.ad_block_site_button && snapshot.ad_block,
+            downloads: snapshot.downloads_button && !downloads.is_empty(),
             new_download: downloads.unseen(),
-            bookmarks: settings.shown(Button::Bookmarks),
-            history: settings.shown(Button::History),
-            settings: !incognito,
+            bookmarks: snapshot.bookmarks,
+            history: snapshot.history,
+            settings: !crate::incognito::on(),
         }
     }
 
