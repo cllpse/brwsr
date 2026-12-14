@@ -432,6 +432,8 @@ pub(crate) struct WaylandClientState {
     deferred_page_motion: Option<(WaylandWindowStatePtr, Point<Pixels>)>,
     deferred_motion_armed: bool,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
+    // GPUI handles raw keys on embedded surfaces too, but not their IME events.
+    foreign_keyboard_focus: Option<(wl_surface::WlSurface, WaylandWindowStatePtr)>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
     cursor_hidden_window: Option<WaylandWindowStatePtr>,
@@ -843,6 +845,9 @@ impl WaylandClientStatePtr {
         {
             state.keyboard_focused_window = Some(window);
         }
+        if state.foreign_keyboard_focus.as_ref().is_some_and(|(_, window)| window.ptr_eq(&closed_window)) {
+            state.foreign_keyboard_focus = None;
+        }
         if let Some(window) = state.cursor_hidden_window.take()
             && !window.ptr_eq(&closed_window)
         {
@@ -1174,6 +1179,7 @@ impl WaylandConnection {
             deferred_page_motion: None,
             deferred_motion_armed: false,
             keyboard_focused_window: None,
+            foreign_keyboard_focus: None,
             loop_handle: handle.clone(),
             enter_token: None,
             cursor_style: None,
@@ -2055,23 +2061,12 @@ fn locate_foreign_surface(surface_id: u32) -> Option<ForeignSurface> {
     FOREIGN_SURFACE.get().and_then(|locate| locate(surface_id))
 }
 
-/// The window whose activation follows `surface`'s keyboard focus: its
-/// own window, or the parent a foreign surface (a Chromium page above
-/// it) was located to. Keyboard focus follows clicks into embedded
-/// pages, so the parent's surface never sees Enter for them and the
-/// window read as inactive however it was focused.
-fn keyboard_activation_window(
-    state: &WaylandClientState,
-    surface: &wl_surface::WlSurface,
-) -> Option<WaylandWindowStatePtr> {
-    state
-        .windows
-        .get(&surface.id())
-        .cloned()
-        .or_else(|| {
-            locate_foreign_surface(surface.id().protocol_id())
-                .and_then(|foreign| get_window_by_protocol_id(state, foreign.parent_surface_id))
+impl WaylandClientState {
+    fn keyboard_window(&self) -> Option<WaylandWindowStatePtr> {
+        self.keyboard_focused_window.clone().or_else(|| {
+            self.foreign_keyboard_focus.as_ref().map(|(_, window)| window.clone())
         })
+    }
 }
 
 fn get_window_by_protocol_id(
@@ -2456,22 +2451,24 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
             }
             wl_keyboard::Event::Enter { surface, .. } => {
                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
+                state.foreign_keyboard_focus = None;
+                if state.keyboard_focused_window.is_none()
+                    && let Some(foreign) = locate_foreign_surface(surface.id().protocol_id())
+                    && let Some(window) = get_window_by_protocol_id(&state, foreign.parent_surface_id)
+                {
+                    state.foreign_keyboard_focus = Some((surface, window));
+                }
                 state.enter_token = Some(());
-                // Activation follows foreign surfaces too, but keyboard
-                // routing stays with the window's own surface above.
-                let activation_window = state
-                    .keyboard_focused_window
-                    .clone()
-                    .or_else(|| keyboard_activation_window(&state, &surface));
 
-                if let Some(window) = activation_window {
+                if let Some(window) = state.keyboard_window() {
                     drop(state);
-                    window.set_focused(true);
+                    window.set_keyboard_focused(true);
                 }
             }
-            wl_keyboard::Event::Leave { surface, .. } => {
-                let keyboard_focused_window = keyboard_activation_window(&state, &surface);
+            wl_keyboard::Event::Leave { .. } => {
+                let keyboard_focused_window = state.keyboard_window();
                 state.keyboard_focused_window = None;
+                state.foreign_keyboard_focus = None;
                 state.enter_token.take();
                 // Prevent keyboard events from repeating after opening e.g. a file chooser and closing it quickly
                 state.repeat.current_id += 1;
@@ -2484,7 +2481,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     state.pre_edit_text.take();
                     drop(state);
                     window.handle_ime(ImeInput::DeleteText);
-                    window.set_focused(false);
+                    window.set_keyboard_focused(false);
                 }
             }
             wl_keyboard::Event::Modifiers {
@@ -2494,7 +2491,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 group,
                 ..
             } => {
-                let focused_window = state.keyboard_focused_window.clone();
+                let focused_window = state.keyboard_window();
 
                 let keymap_state = state.keymap_state.as_mut().unwrap();
                 let old_layout =
@@ -2528,7 +2525,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     let focused_surface = state
                         .keyboard_focused_window
                         .as_ref()
-                        .map(|window| window.surface());
+                        .map(|window| window.surface())
+                        .or_else(|| state.foreign_keyboard_focus.as_ref().map(|(surface, _)| surface.clone()));
                     state.serial_tracker.update_with_focused_surface(
                         SerialKind::KeyPress,
                         serial,
@@ -2536,8 +2534,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     );
                 }
 
-                let focused_window = state.keyboard_focused_window.clone();
-                let Some(focused_window) = focused_window else {
+                let Some(focused_window) = state.keyboard_window() else {
                     return;
                 };
 
@@ -2616,15 +2613,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     };
                                     let state = client.borrow();
                                     let is_repeating = id == state.repeat.current_id
-                                        && state.repeat.current_keycode.is_some()
-                                        && state.keyboard_focused_window.is_some();
+                                        && state.repeat.current_keycode.is_some();
 
                                     if !is_repeating || rate == 0 {
                                         return TimeoutAction::Drop;
                                     }
 
-                                    let focused_window =
-                                        state.keyboard_focused_window.as_ref().unwrap().clone();
+                                    let Some(focused_window) = state.keyboard_window() else {
+                                        return TimeoutAction::Drop;
+                                    };
 
                                     drop(state);
                                     focused_window.handle_input(input.clone());

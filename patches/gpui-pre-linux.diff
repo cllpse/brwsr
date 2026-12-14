@@ -1,6 +1,6 @@
 diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/gpui_linux.rs patches/gpui-pre-linux/src/gpui_linux.rs
---- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/gpui_linux.rs	2006-07-24 03:21:28.000000000 +0200
-+++ patches/gpui-pre-linux/src/gpui_linux.rs	2026-12-14 11:36:56.834673289 +0100
+--- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/gpui_linux.rs
++++ patches/gpui-pre-linux/src/gpui_linux.rs
 @@ -2,3 +2,5 @@
  mod linux;
  
@@ -8,8 +8,8 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/gpui_linux.rs patc
 +#[cfg(feature = "wayland")]
 +pub use linux::{ForeignSurface, ForeignSurfaceKind, set_foreign_surface_locator};
 diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/client.rs patches/gpui-pre-linux/src/linux/wayland/client.rs
---- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/client.rs	2006-07-24 03:21:28.000000000 +0200
-+++ patches/gpui-pre-linux/src/linux/wayland/client.rs	2026-12-14 20:55:59.939791003 +0100
+--- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/client.rs
++++ patches/gpui-pre-linux/src/linux/wayland/client.rs
 @@ -2,22 +2,26 @@
      cell::{RefCell, RefMut},
      hash::Hash,
@@ -79,7 +79,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
      text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
      pre_edit_text: Option<String>,
      ime_pre_edit: Option<String>,
-@@ -404,6 +419,18 @@
+@@ -404,7 +419,21 @@
      enter_token: Option<()>,
      button_pressed: Option<MouseButton>,
      mouse_focused_window: Option<WaylandWindowStatePtr>,
@@ -96,9 +96,22 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
 +    deferred_page_motion: Option<(WaylandWindowStatePtr, Point<Pixels>)>,
 +    deferred_motion_armed: bool,
      keyboard_focused_window: Option<WaylandWindowStatePtr>,
++    // GPUI handles raw keys on embedded surfaces too, but not their IME events.
++    foreign_keyboard_focus: Option<(wl_surface::WlSurface, WaylandWindowStatePtr)>,
      loop_handle: LoopHandle<'static, ()>,
      cursor_style: Option<CursorStyle>,
-@@ -908,6 +935,9 @@
+     cursor_hidden_window: Option<WaylandWindowStatePtr>,
+@@ -816,6 +845,9 @@
+         {
+             state.keyboard_focused_window = Some(window);
+         }
++        if state.foreign_keyboard_focus.as_ref().is_some_and(|(_, window)| window.ptr_eq(&closed_window)) {
++            state.foreign_keyboard_focus = None;
++        }
+         if let Some(window) = state.cursor_hidden_window.take()
+             && !window.ptr_eq(&closed_window)
+         {
+@@ -908,6 +940,9 @@
          if let Some(data_device) = &state.data_device {
              data_device.release();
          }
@@ -108,7 +121,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
          if let Some(text_input) = &state.text_input {
              text_input.destroy();
          }
-@@ -1050,14 +1080,25 @@
+@@ -1050,14 +1085,25 @@
          )
          .context("failed to bind required Wayland globals")?;
  
@@ -134,7 +147,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
              .map(|primary_selection_manager| primary_selection_manager.get_device(&seat, &qh, ()));
  
          let cursor = Cursor::new(&conn, &globals, 24);
-@@ -1075,6 +1116,8 @@
+@@ -1075,6 +1121,8 @@
              cursor_shape_device: None,
              data_device,
              primary_selection,
@@ -143,7 +156,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
              text_input: None,
              pre_edit_text: None,
              ime_pre_edit: None,
-@@ -1125,6 +1168,11 @@
+@@ -1125,7 +1173,13 @@
              horizontal_modifier: -1.0,
              button_pressed: None,
              mouse_focused_window: None,
@@ -153,9 +166,11 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
 +            deferred_page_motion: None,
 +            deferred_motion_armed: false,
              keyboard_focused_window: None,
++            foreign_keyboard_focus: None,
              loop_handle: handle.clone(),
              enter_token: None,
-@@ -1229,11 +1277,9 @@
+             cursor_style: None,
+@@ -1229,11 +1283,9 @@
              .context("failed to receive initial Wayland state")
              .log_err();
  
@@ -169,7 +184,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
              "failed to register Wayland connection source",
          )?;
  
-@@ -1259,6 +1305,221 @@
+@@ -1259,6 +1311,221 @@
      }
  }
  
@@ -391,7 +406,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
  impl WaylandConnection {
      pub(crate) fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
          Box::new(self.0.borrow().keyboard_layout.clone())
-@@ -1375,6 +1636,13 @@
+@@ -1375,6 +1642,13 @@
      pub(crate) fn set_cursor_style(&self, style: CursorStyle) {
          let mut state = self.0.borrow_mut();
  
@@ -405,7 +420,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
          let need_update = state.cursor_style != Some(style)
              && (state.mouse_focused_window.is_none()
                  || state
-@@ -1456,6 +1724,20 @@
+@@ -1456,6 +1730,20 @@
  
      pub(crate) fn write_to_primary(&self, item: gpui::ClipboardItem) {
          let mut state = self.0.borrow_mut();
@@ -426,7 +441,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
          let (Some(primary_selection_manager), Some(primary_selection)) = (
              state.globals.primary_selection_manager.clone(),
              state.primary_selection.clone(),
-@@ -1481,6 +1763,17 @@
+@@ -1481,6 +1769,17 @@
  
      pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
          let mut state = self.0.borrow_mut();
@@ -444,7 +459,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
          let (Some(data_device_manager), Some(data_device)) = (
              state.globals.data_device_manager.clone(),
              state.data_device.clone(),
-@@ -1684,6 +1977,7 @@
+@@ -1684,6 +1983,7 @@
  delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
  delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
  delegate_noop!(WaylandClientStatePtr: ignore wl_data_device_manager::WlDataDeviceManager);
@@ -452,7 +467,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
  delegate_noop!(WaylandClientStatePtr: ignore zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1);
  delegate_noop!(WaylandClientStatePtr: ignore wl_shm::WlShm);
  delegate_noop!(WaylandClientStatePtr: ignore wl_shm_pool::WlShmPool);
-@@ -1732,6 +2026,85 @@
+@@ -1732,6 +2032,74 @@
      state.windows.get(surface_id).cloned()
  }
  
@@ -485,23 +500,12 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
 +    FOREIGN_SURFACE.get().and_then(|locate| locate(surface_id))
 +}
 +
-+/// The window whose activation follows `surface`'s keyboard focus: its
-+/// own window, or the parent a foreign surface (a Chromium page above
-+/// it) was located to. Keyboard focus follows clicks into embedded
-+/// pages, so the parent's surface never sees Enter for them and the
-+/// window read as inactive however it was focused.
-+fn keyboard_activation_window(
-+    state: &WaylandClientState,
-+    surface: &wl_surface::WlSurface,
-+) -> Option<WaylandWindowStatePtr> {
-+    state
-+        .windows
-+        .get(&surface.id())
-+        .cloned()
-+        .or_else(|| {
-+            locate_foreign_surface(surface.id().protocol_id())
-+                .and_then(|foreign| get_window_by_protocol_id(state, foreign.parent_surface_id))
++impl WaylandClientState {
++    fn keyboard_window(&self) -> Option<WaylandWindowStatePtr> {
++        self.keyboard_focused_window.clone().or_else(|| {
++            self.foreign_keyboard_focus.as_ref().map(|(_, window)| window.clone())
 +        })
++    }
 +}
 +
 +fn get_window_by_protocol_id(
@@ -538,30 +542,94 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
  impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {
      fn event(
          this: &mut Self,
-@@ -2084,14 +2457,20 @@
+@@ -2083,16 +2451,24 @@
+             }
              wl_keyboard::Event::Enter { surface, .. } => {
                  state.keyboard_focused_window = get_window(&mut state, &surface.id());
++                state.foreign_keyboard_focus = None;
++                if state.keyboard_focused_window.is_none()
++                    && let Some(foreign) = locate_foreign_surface(surface.id().protocol_id())
++                    && let Some(window) = get_window_by_protocol_id(&state, foreign.parent_surface_id)
++                {
++                    state.foreign_keyboard_focus = Some((surface, window));
++                }
                  state.enter_token = Some(());
-+                // Activation follows foreign surfaces too, but keyboard
-+                // routing stays with the window's own surface above.
-+                let activation_window = state
-+                    .keyboard_focused_window
-+                    .clone()
-+                    .or_else(|| keyboard_activation_window(&state, &surface));
  
 -                if let Some(window) = state.keyboard_focused_window.clone() {
-+                if let Some(window) = activation_window {
++                if let Some(window) = state.keyboard_window() {
                      drop(state);
-                     window.set_focused(true);
+-                    window.set_focused(true);
++                    window.set_keyboard_focused(true);
                  }
              }
-             wl_keyboard::Event::Leave { surface, .. } => {
+-            wl_keyboard::Event::Leave { surface, .. } => {
 -                let keyboard_focused_window = get_window(&mut state, &surface.id());
-+                let keyboard_focused_window = keyboard_activation_window(&state, &surface);
++            wl_keyboard::Event::Leave { .. } => {
++                let keyboard_focused_window = state.keyboard_window();
                  state.keyboard_focused_window = None;
++                state.foreign_keyboard_focus = None;
                  state.enter_token.take();
                  // Prevent keyboard events from repeating after opening e.g. a file chooser and closing it quickly
-@@ -2398,70 +2777,117 @@
+                 state.repeat.current_id += 1;
+@@ -2105,7 +2481,7 @@
+                     state.pre_edit_text.take();
+                     drop(state);
+                     window.handle_ime(ImeInput::DeleteText);
+-                    window.set_focused(false);
++                    window.set_keyboard_focused(false);
+                 }
+             }
+             wl_keyboard::Event::Modifiers {
+@@ -2115,7 +2491,7 @@
+                 group,
+                 ..
+             } => {
+-                let focused_window = state.keyboard_focused_window.clone();
++                let focused_window = state.keyboard_window();
+ 
+                 let keymap_state = state.keymap_state.as_mut().unwrap();
+                 let old_layout =
+@@ -2149,7 +2525,8 @@
+                     let focused_surface = state
+                         .keyboard_focused_window
+                         .as_ref()
+-                        .map(|window| window.surface());
++                        .map(|window| window.surface())
++                        .or_else(|| state.foreign_keyboard_focus.as_ref().map(|(surface, _)| surface.clone()));
+                     state.serial_tracker.update_with_focused_surface(
+                         SerialKind::KeyPress,
+                         serial,
+@@ -2157,8 +2534,7 @@
+                     );
+                 }
+ 
+-                let focused_window = state.keyboard_focused_window.clone();
+-                let Some(focused_window) = focused_window else {
++                let Some(focused_window) = state.keyboard_window() else {
+                     return;
+                 };
+ 
+@@ -2237,15 +2613,15 @@
+                                     };
+                                     let state = client.borrow();
+                                     let is_repeating = id == state.repeat.current_id
+-                                        && state.repeat.current_keycode.is_some()
+-                                        && state.keyboard_focused_window.is_some();
++                                        && state.repeat.current_keycode.is_some();
+ 
+                                     if !is_repeating || rate == 0 {
+                                         return TimeoutAction::Drop;
+                                     }
+ 
+-                                    let focused_window =
+-                                        state.keyboard_focused_window.as_ref().unwrap().clone();
++                                    let Some(focused_window) = state.keyboard_window() else {
++                                        return TimeoutAction::Drop;
++                                    };
+ 
+                                     drop(state);
+                                     focused_window.handle_input(input.clone());
+@@ -2398,70 +2774,117 @@
                  surface_y,
                  ..
              } => {
@@ -726,7 +794,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
                      if window.is_blocked() {
                          let default_style = CursorStyle::Arrow;
                          if state.cursor_style != Some(default_style) {
-@@ -2494,14 +2920,60 @@
+@@ -2494,14 +2917,60 @@
                      {
                          state.enter_token = None;
                      }
@@ -794,7 +862,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
              }
              wl_pointer::Event::Button {
                  serial,
-@@ -2509,6 +2981,21 @@
+@@ -2509,6 +2978,21 @@
                  state: WEnum::Value(button_state),
                  ..
              } => {
@@ -816,7 +884,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
                  // Record presses only. Requests referencing this serial (popup grabs,
                  // interactive moves) are declined when given a release serial.
                  if button_state == wl_pointer::ButtonState::Pressed {
-@@ -2522,11 +3009,6 @@
+@@ -2522,11 +3006,6 @@
                          focused_surface,
                      );
                  }
@@ -828,7 +896,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
                  match button_state {
                      wl_pointer::ButtonState::Pressed => {
                          if let Some(window) = state.keyboard_focused_window.clone() {
-@@ -2698,18 +3180,19 @@
+@@ -2698,18 +3177,19 @@
                      state.scroll_event_received = false;
                      let continuous = state.continuous_scroll_delta.take();
                      let discrete = state.discrete_scroll_delta.take();
@@ -860,7 +928,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
                      } else if let Some(discrete) = discrete
                          && let Some(window) = state.mouse_focused_window.clone()
                      {
-@@ -2722,8 +3205,22 @@
+@@ -2722,8 +3202,22 @@
                          });
                          drop(state);
                          window.handle_input(input);
@@ -883,7 +951,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
              }
              _ => {}
          }
-@@ -3011,6 +3508,96 @@
+@@ -3011,6 +3505,96 @@
      ]);
  }
  
@@ -980,7 +1048,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
  impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
      fn event(
          this: &mut Self,
-@@ -3451,4 +4038,18 @@
+@@ -3451,4 +4035,18 @@
              &[(10, 20, 1, 18)]
          );
      }
@@ -1000,8 +1068,8 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
 +    }
  }
 diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clipboard.rs patches/gpui-pre-linux/src/linux/wayland/clipboard.rs
---- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clipboard.rs	2006-07-24 03:21:28.000000000 +0200
-+++ patches/gpui-pre-linux/src/linux/wayland/clipboard.rs	2026-12-11 20:32:52.862834937 +0100
+--- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clipboard.rs
++++ patches/gpui-pre-linux/src/linux/wayland/clipboard.rs
 @@ -9,6 +9,7 @@
  use strum::IntoEnumIterator;
  use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
@@ -1099,9 +1167,94 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clip
          let offer = self.current_primary_offer.as_ref()?;
          if let Some(cached) = self.cached_primary_read.clone() {
              return Some(cached);
+diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/window.rs patches/gpui-pre-linux/src/linux/wayland/window.rs
+--- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/window.rs
++++ patches/gpui-pre-linux/src/linux/wayland/window.rs
+@@ -93,6 +93,7 @@
+ #[derive(Debug)]
+ struct InProgressConfigure {
+     size: Option<Size<Pixels>>,
++    activated: Option<bool>,
+     fullscreen: bool,
+     maximized: bool,
+     resizing: bool,
+@@ -1145,6 +1146,9 @@
+                     }
+                     let resized = configure.size.is_some_and(|size| size != state.bounds.size);
+                     drop(state);
++                    if let Some(activated) = configure.activated {
++                        self.set_focused(activated);
++                    }
+                     if visibility_changed {
+                         self.report_visibility(configure.visibility);
+                     }
+@@ -1252,6 +1256,7 @@
+                 let states = extract_states::<xdg_toplevel::State>(&states);
+ 
+                 let mut tiling = Tiling::default();
++                let mut activated = false;
+                 let mut fullscreen = false;
+                 let mut maximized = false;
+                 let mut resizing = false;
+@@ -1259,6 +1264,7 @@
+ 
+                 for state in states {
+                     match state {
++                        xdg_toplevel::State::Activated => activated = true,
+                         xdg_toplevel::State::Maximized => {
+                             maximized = true;
+                         }
+@@ -1292,6 +1298,7 @@
+                 let mut state = self.state.borrow_mut();
+                 state.in_progress_configure = Some(InProgressConfigure {
+                     size,
++                    activated: Some(activated),
+                     fullscreen,
+                     maximized,
+                     resizing,
+@@ -1367,6 +1374,7 @@
+                 let mut state = self.state.borrow_mut();
+                 state.in_progress_configure = Some(InProgressConfigure {
+                     size,
++                    activated: None,
+                     fullscreen: false,
+                     maximized: false,
+                     resizing: false,
+@@ -1402,6 +1410,7 @@
+ 
+                 self.state.borrow_mut().in_progress_configure = Some(InProgressConfigure {
+                     size,
++                    activated: None,
+                     fullscreen: false,
+                     maximized: false,
+                     resizing: false,
+@@ -1632,8 +1641,21 @@
+         }
+     }
+ 
+-    pub fn set_focused(&self, focus: bool) {
+-        self.state.borrow_mut().active = focus;
++    pub fn set_keyboard_focused(&self, focus: bool) {
++        // For a toplevel, activation is independent of keyboard focus. Closing
++        // an embedded page can destroy the keyboard surface of an active window.
++        if self.toplevel().is_none() {
++            self.set_focused(focus);
++        }
++    }
++
++    fn set_focused(&self, focus: bool) {
++        let mut state = self.state.borrow_mut();
++        if state.active == focus {
++            return;
++        }
++        state.active = focus;
++        drop(state);
+         let callback = self.callbacks.borrow_mut().active_status_change.take();
+         if let Some(mut fun) = callback {
+             fun(focus);
 diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland.rs patches/gpui-pre-linux/src/linux/wayland.rs
---- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland.rs	2006-07-24 03:21:28.000000000 +0200
-+++ patches/gpui-pre-linux/src/linux/wayland.rs	2026-12-14 11:36:56.834966638 +0100
+--- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland.rs
++++ patches/gpui-pre-linux/src/linux/wayland.rs
 @@ -10,6 +10,7 @@
  pub mod layer_shell;
  
@@ -1111,8 +1264,8 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland.rs p
  use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
  
 diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux.rs patches/gpui-pre-linux/src/linux.rs
---- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux.rs	2006-07-24 03:21:28.000000000 +0200
-+++ patches/gpui-pre-linux/src/linux.rs	2026-12-14 11:36:56.834915152 +0100
+--- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux.rs
++++ patches/gpui-pre-linux/src/linux.rs
 @@ -25,6 +25,8 @@
  pub(crate) use text_system::*;
  #[cfg(feature = "wayland")]

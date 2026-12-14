@@ -93,6 +93,7 @@ impl rwh::HasDisplayHandle for RawWindow {
 #[derive(Debug)]
 struct InProgressConfigure {
     size: Option<Size<Pixels>>,
+    activated: Option<bool>,
     fullscreen: bool,
     maximized: bool,
     resizing: bool,
@@ -1145,6 +1146,9 @@ impl WaylandWindowStatePtr {
                     }
                     let resized = configure.size.is_some_and(|size| size != state.bounds.size);
                     drop(state);
+                    if let Some(activated) = configure.activated {
+                        self.set_focused(activated);
+                    }
                     if visibility_changed {
                         self.report_visibility(configure.visibility);
                     }
@@ -1252,6 +1256,7 @@ impl WaylandWindowStatePtr {
                 let states = extract_states::<xdg_toplevel::State>(&states);
 
                 let mut tiling = Tiling::default();
+                let mut activated = false;
                 let mut fullscreen = false;
                 let mut maximized = false;
                 let mut resizing = false;
@@ -1259,6 +1264,7 @@ impl WaylandWindowStatePtr {
 
                 for state in states {
                     match state {
+                        xdg_toplevel::State::Activated => activated = true,
                         xdg_toplevel::State::Maximized => {
                             maximized = true;
                         }
@@ -1292,6 +1298,7 @@ impl WaylandWindowStatePtr {
                 let mut state = self.state.borrow_mut();
                 state.in_progress_configure = Some(InProgressConfigure {
                     size,
+                    activated: Some(activated),
                     fullscreen,
                     maximized,
                     resizing,
@@ -1367,6 +1374,7 @@ impl WaylandWindowStatePtr {
                 let mut state = self.state.borrow_mut();
                 state.in_progress_configure = Some(InProgressConfigure {
                     size,
+                    activated: None,
                     fullscreen: false,
                     maximized: false,
                     resizing: false,
@@ -1402,6 +1410,7 @@ impl WaylandWindowStatePtr {
 
                 self.state.borrow_mut().in_progress_configure = Some(InProgressConfigure {
                     size,
+                    activated: None,
                     fullscreen: false,
                     maximized: false,
                     resizing: false,
@@ -1632,8 +1641,21 @@ impl WaylandWindowStatePtr {
         }
     }
 
-    pub fn set_focused(&self, focus: bool) {
-        self.state.borrow_mut().active = focus;
+    pub fn set_keyboard_focused(&self, focus: bool) {
+        // For a toplevel, activation is independent of keyboard focus. Closing
+        // an embedded page can destroy the keyboard surface of an active window.
+        if self.toplevel().is_none() {
+            self.set_focused(focus);
+        }
+    }
+
+    fn set_focused(&self, focus: bool) {
+        let mut state = self.state.borrow_mut();
+        if state.active == focus {
+            return;
+        }
+        state.active = focus;
+        drop(state);
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);

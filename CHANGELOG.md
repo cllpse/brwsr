@@ -2,6 +2,11 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
+## Unreleased
+
+- Scrolling on the toolbar no longer moves the page when the pointer leaves.
+- Keep keyboard shortcuts working after clicking into a page, and keep the floating toolbar visible when closing a tab in the active window.
+
 ## 0.16.12 (14 December 2026)
 
 - **Faster suggestions and startup.** The smart search field no longer refolds all of history on every keystroke, favicons load and save off the main thread, the theme is read off it too, and history, ad blocking and the toolbar do less work per frame and per request: the toolbar may show GPUI Kit's default colors for a moment at startup, until the theme lands.
