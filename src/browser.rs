@@ -908,12 +908,13 @@ struct RightHold {
     fired: bool,
 }
 
-/// How long the right button is held on a tab to close the others: as long
+/// How long the right button is held on a tab to close the tabs to its
+/// right: as long
 /// as a finger held on an iPhone's Home screen icon before the icons began to
 /// wiggle for editing, about a second (Apple gives no figure; guides from
 /// the iPhone 3G on say so). Since Haptic Touch (iOS 13) that hold first
 /// opens a menu and takes 2-3 s, too slow here; it was 1.5 s.
-const HOLD_TO_CLOSE_OTHERS: Duration = Duration::from_millis(1000);
+const HOLD_TO_CLOSE_RIGHT: Duration = Duration::from_millis(1000);
 
 /// How often tabs are looked at for sleep (see `sleep_tabs`).
 const SLEEP_CHECK: Duration = Duration::from_secs(60);
@@ -1668,14 +1669,14 @@ impl Browser {
         let at = Instant::now();
         self.right_hold = Some(RightHold { at, fired: false });
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(HOLD_TO_CLOSE_OTHERS).await;
+            cx.background_executor().timer(HOLD_TO_CLOSE_RIGHT).await;
             this.update_in(cx, |this, window, cx| {
                 let Some(hold) = this.right_hold.as_mut().filter(|hold| hold.at == at) else {
                     return;
                 };
                 hold.fired = true;
                 if let Some(keep) = this.tabs.iter().position(|tab| tab.id == id) {
-                    this.close_other_tabs(keep, window, cx);
+                    this.close_tabs_to_right(keep, window, cx);
                 }
             })
             .ok();
@@ -1684,8 +1685,8 @@ impl Browser {
     }
 
     /// The right button released, anywhere, seen before the click it ends:
-    /// a hold that hasn't closed the other tabs yet won't. One that has is
-    /// kept for that click (`held_right`), if there is one.
+    /// a hold that hasn't closed the tabs to the right yet won't. One
+    /// that has is kept for that click (`held_right`), if there is one.
     fn release_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(hold) = &self.right_hold else {
             return;
@@ -1703,13 +1704,13 @@ impl Browser {
     }
 
     /// Whether the right click being handled ends a hold that closed the
-    /// other tabs, and so does nothing more.
+    /// tabs to the right, and so does nothing more.
     fn held_right(&mut self) -> bool {
         self.right_hold.take().is_some_and(|hold| hold.fired)
     }
 
     /// A tab right-clicked closes, unless the button was held long enough
-    /// to close the others instead.
+    /// to close the tabs to its right instead.
     fn right_click_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.held_right() {
             return;
@@ -1749,8 +1750,32 @@ impl Browser {
         true
     }
 
-    /// Closes every tab but `keep`, which becomes the active tab: for the
-    /// right button held on a tab, or a tab's close button right-clicked. Ctrl+Shift+T
+    /// Closes every tab to the right of `keep`: for the right button
+    /// held on a tab. If the tab in front was among them, `keep` comes
+    /// to the front; another tab in front stays in front. Ctrl+Shift+T
+    /// reopens the closed tabs one by one, each where it was.
+    fn close_tabs_to_right(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if keep + 1 >= self.tabs.len() {
+            return;
+        }
+        let active_closed = self.active > keep;
+        // From the end, so that reopening them in turn puts each back
+        // in its place.
+        for ix in (keep + 1..self.tabs.len()).rev() {
+            self.remove_tab(ix, cx);
+        }
+        // The kept tab takes the room at once rather than keeping its
+        // width under the pointer.
+        self.frozen_widths = None;
+        if active_closed {
+            self.activate(keep, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Closes every tab but `keep`, which becomes the active tab: for a
+    /// tab's close button right-clicked. Ctrl+Shift+T
     /// reopens them one by one, each where it was.
     fn close_other_tabs(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
         if keep >= self.tabs.len() || self.tabs.len() == 1 {
