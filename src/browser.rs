@@ -1631,29 +1631,36 @@ impl Browser {
         }
     }
 
-    /// Closes tab `ix`. The tab in front closed, the tab to its left comes
-    /// to the front, or the next if it was the first.
+    /// Closes tab `ix`, as Chromium does. If it was in front, the next
+    /// tab to its right comes to the front, or the one to its left if
+    /// it was the last. Another tab closing leaves the tab in front
+    /// (and the user's focus in it or the field) untouched; only its
+    /// place in the strip moves.
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
         }
+        let was_active = ix == self.active;
         self.remove_tab(ix, cx);
         if self.tabs.is_empty() {
             // Like Safari: closing the last tab closes the window.
             window.remove_window();
             return;
         }
-        let active = if ix < self.active || (ix == self.active && ix > 0) {
-            self.active - 1
+        if was_active {
+            let active = ix.min(self.tabs.len() - 1);
+            self.activate(active, window, cx);
         } else {
-            self.active
-        };
-        self.activate(active, window, cx);
+            if ix < self.active {
+                self.active -= 1;
+            }
+            cx.notify();
+        }
     }
 
-    /// The right button pressed on tab `ix`. Held for `HOLD_TO_CLOSE_OTHERS`,
-    /// it closes every other tab, and its release then closes nothing more
-    /// (see `held_right`).
+    /// The right button pressed on tab `ix`. Held for `HOLD_TO_CLOSE_RIGHT`,
+    /// it closes the tabs to its right, and its release then closes
+    /// nothing more (see `held_right`).
     fn hold_right(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.tabs.get(ix).map(|tab| tab.id) else {
             return;
