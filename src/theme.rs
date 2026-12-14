@@ -120,6 +120,24 @@ impl Look {
 /// Kit's own look.
 pub fn init(cx: &mut App) {
     apply_with(cx, Omarchy::empty());
+    // The mode and bar color alone, synchronously: tabs created before
+    // the full read lands must already know the theme is dark, or they
+    // flash white and tell pages `prefers-color-scheme: light`. Reading
+    // one small file is well under a millisecond; `fc-match` is the
+    // slow part, and stays in the background read.
+    if let Some(colors) = read_table(&current_dir().join("theme/colors.toml")) {
+        let partial = Omarchy {
+            colors: Some(colors),
+            shell_font: None,
+            font_family: None,
+        };
+        if let Some(mode) = partial.mode() {
+            crate::client::set_color_scheme(Some(mode == ThemeMode::Dark));
+        }
+        if let Some(bar) = partial.color("background") {
+            crate::client::set_background_color(bar);
+        }
+    }
     cx.spawn(async move |cx| {
         let omarchy = cx.background_spawn(async { Omarchy::read() }).await;
         cx.update(|cx| apply_with(cx, omarchy));
@@ -137,6 +155,9 @@ fn apply_with(cx: &mut App, omarchy: Omarchy) {
     let look = omarchy.look(Theme::global(cx));
     // Pages follow the theme too, through `prefers-color-scheme`.
     crate::client::set_color_scheme(omarchy.colors.is_some().then(|| omarchy.dark(look.bar)));
+    if let Some(bar) = omarchy.color("background") {
+        crate::client::set_background_color(bar);
+    }
     Theme::update(cx, |theme| {
         if omarchy.colors.is_some() {
             omarchy.style(theme, &look);

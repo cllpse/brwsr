@@ -16,7 +16,7 @@ use std::{
     rc::{Rc as StdRc, Weak},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering},
     },
 };
 
@@ -753,7 +753,7 @@ wrap_life_span_handler! {
             window_info.shared_texture_enabled = 0;
             window_info.bounds = Rect { x, y, width, height };
             window_info.runtime_style = RuntimeStyle::ALLOY;
-            settings.background_color = BACKGROUND;
+            settings.background_color = background_color();
             *client = Some(new_client(Handlers {
                 id,
                 shared: shared.clone(),
@@ -1137,8 +1137,29 @@ use client_impl::ClientImpl;
 
 /// Where a page sets no background: opaque white, like Chrome, and opaque,
 /// so its frames have no alpha for Hyprland to blur behind (see
-/// `cef_app.rs`).
+/// `cef_app.rs`). Under a dark theme the theme's bar color instead
+/// (`set_background_color`), so a page that supports dark mode does not
+/// flash white before its styles land; a browser keeps the color it was
+/// created with.
 const BACKGROUND: u32 = 0xFFFF_FFFF;
+
+/// The background color new browsers are created with, as last set from
+/// the theme.
+static BACKGROUND_COLOR: AtomicU32 = AtomicU32::new(BACKGROUND);
+
+/// Sets the background color new browsers are created with.
+pub fn set_background_color(color: gpui_kit::Hsla) {
+    let color = color.to_rgb();
+    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
+    BACKGROUND_COLOR.store(
+        channel(color.a) << 24 | channel(color.r) << 16 | channel(color.g) << 8 | channel(color.b),
+        Ordering::Relaxed,
+    );
+}
+
+fn background_color() -> u32 {
+    BACKGROUND_COLOR.load(Ordering::Relaxed)
+}
 
 /// The handlers for one browser, reporting through `handlers`.
 fn new_client(handlers: Handlers) -> Client {
@@ -1171,7 +1192,7 @@ pub fn create_browser(state: &State, url: &str) -> Option<Browser> {
     let bounds = ((x / zoom).round() as i32, (y / zoom).round() as i32, width.max(1), height.max(1));
     crate::cef_app::on_ui_thread(move || {
         let settings = BrowserSettings {
-            background_color: BACKGROUND,
+            background_color: background_color(),
             ..Default::default()
         };
         let mut client = new_client(handlers);
@@ -1196,7 +1217,7 @@ pub fn show_dev_tools(browser: &Browser, at: Option<(i32, i32)>) -> Option<Share
     let opened = crate::cef_app::on_ui_thread(move || {
         let open = host.has_dev_tools() != 0;
         let settings = BrowserSettings {
-            background_color: BACKGROUND,
+            background_color: background_color(),
             ..Default::default()
         };
         // CEF uses the client only for a new DevTools browser.
