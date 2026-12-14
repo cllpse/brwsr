@@ -253,11 +253,8 @@ impl Toggle {
     }
 }
 
-/// How long a tab goes unlooked at before it sleeps (`Toggle::SleepTabs`):
-/// 10 minutes, as asked; shorter than Edge's default of 30 (since Edge 100,
-/// down from 2 hours), which comes back to a reload more often but frees
-/// memory sooner.
-pub const SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// How long a tab goes unlooked at before it sleeps (`Toggle::SleepTabs`).
+pub const SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// What a new tab opens.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]

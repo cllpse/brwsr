@@ -25,7 +25,7 @@
 - **Your desktop's look.** Colors and font come from the Omarchy theme, animations take Hyprland's timings, and pages that have a dark look use it under a dark theme. All three follow a theme change at once.
 - **Ad and tracker blocking**, built in: uBlock Origin's default lists, through Brave's adblock-rust. Ads on other sites get no cookies, so they can't follow you from site to site, and every site is told you don't want your data sold or shared (Global Privacy Control).
 - **Tooltips**: a page's tooltip shows by the pointer, as a link or button describes itself on hover.
-- **Sleeping tabs**: a tab you haven't looked at for 10 minutes gives up its memory and processes, and loads again when you come back to it. Restored tabs load when first shown.
+- **Sleeping tabs**: a tab you haven't looked at for 30 minutes gives up its memory and processes, and loads again when you come back to it. Restored tabs load when first shown.
 - **Dark pages**: pages without a dark look of their own can be darkened while the theme is dark, or by a toolbar button or key.
 - **Clean addresses**: the Smart Search field leaves tracking parameters (`utm_source`, `gclid`, `fbclid` and the like) out of a page's address, so copying it copies a clean link.
 - **Proton Pass**, for password autofill, off until you turn it on in Settings: then installed from the Chrome Web Store and kept up to date. Sign in from its icon in a login field.

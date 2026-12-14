@@ -679,7 +679,7 @@ fn toggles(settings: &Settings, list: &[Toggle]) -> String {
             ),
             Toggle::SleepTabs => (
                 "Sleep tabs",
-                "A tab not looked at for 10 minutes gives up its page's memory and processes, and loads the page again when shown. Not while it plays sound or a video, or downloads. What was typed in it and not sent is lost, as when Chrome discards a tab.",
+                "A tab not looked at for 30 minutes gives up its page's memory and processes, and loads the page again when shown. Not while it plays sound or a video, or downloads. What was typed in it and not sent is lost, as when Chrome discards a tab.",
             ),
             Toggle::LoadWhenShown => (
                 "Load tabs when shown",
