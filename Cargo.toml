@@ -12,8 +12,10 @@ publish = false
 cef = "158"
 # Wayland only: without its default `x11` feature, GPUI has no X11 backend.
 gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre", "component", "assets", "web-threads"] }
-# Patched below; used directly for `gpui_wgpu::external_texture`.
+# Patched below; used directly for `gpui_wgpu::external_texture` and
+# `gpui_linux::set_foreign_surface_locator`.
 gpui-pre-wgpu = "=0.3.15"
+gpui-pre-linux = { version = "=0.3.15", default-features = false }
 # Same version wgpu-hal 30 uses; for exporting the overlays' buffers as
 # dmabufs (src/dmabuf.rs).
 ash = "0.38"
@@ -68,8 +70,12 @@ codegen-units = 1
 # GPUI's Wayland clipboard takes a wl_data_device of its own, and Hyprland
 # sends the clipboard only to a client's first one: pages never saw what
 # other apps copied, nor files dropped on them. This copy uses data-control
-# where the compositor has it, which leaves the wl_data_device to Chromium;
-# patches/gpui-pre-linux.diff shows the change.
+# where the compositor has it, which leaves the wl_data_device to Chromium.
+# It also reads the shared Wayland connection on a dedicated thread so GPUI
+# wakes only when its own queue has events (not for Chromium's frames), and
+# handles pointer input over embedded pages and overlays on GPUI's thread
+# (capping unpressed page motion to ~120 Hz); patches/gpui-pre-linux.diff
+# shows the change.
 #
 # GPUI starts a drag once the pointer has moved 2 px, so a click that moved
 # a little dragged a tab instead. This copy waits for the desktop's drag

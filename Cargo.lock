@@ -831,6 +831,7 @@ dependencies = [
  "cef",
  "futures",
  "gpui-kit",
+ "gpui-pre-linux",
  "gpui-pre-wgpu",
  "image",
  "libc",

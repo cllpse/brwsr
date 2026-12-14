@@ -2,22 +2,26 @@ use std::{
     cell::{RefCell, RefMut},
     hash::Hash,
     os::{
-        fd::{AsRawFd, BorrowedFd, FromRawFd as _, RawFd},
+        fd::{AsRawFd, BorrowedFd, FromRawFd as _, OwnedFd, RawFd},
         unix::net::UnixStream,
     },
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
 
 use anyhow::Context as _;
 use ashpd::WindowIdentifier;
 use calloop::{
-    LoopHandle, RegistrationToken,
+    EventSource, LoopHandle, RegistrationToken,
     ping::Ping,
     timer::{TimeoutAction, Timer},
 };
-use calloop_wayland_source::WaylandSource;
 use collections::HashMap;
 use filedescriptor::Pipe;
 use gpui_util::ResultExt as _;
@@ -415,6 +419,18 @@ pub(crate) struct WaylandClientState {
     enter_token: Option<()>,
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
+    /// brwsr: when `mouse_focused_window` is focused through a non-GPUI
+    /// surface (a Chromium page or an overlay subsurface), its protocol id
+    /// and kind; `None` on GPUI's own surface.
+    foreign_surface: Option<(u32, ForeignSurfaceKind)>,
+    /// brwsr: `Leave` deferred until `wl_pointer::Event::Frame`, so moving
+    /// between surfaces of the same window does not emit `MouseExited`.
+    pending_leave: Option<WaylandWindowStatePtr>,
+    /// brwsr: caps motion events over embedded Chromium pages to ~120 Hz while
+    /// preserving the final resting position, overlays, and drags at full rate.
+    last_page_motion: Option<Instant>,
+    deferred_page_motion: Option<(WaylandWindowStatePtr, Point<Pixels>)>,
+    deferred_motion_armed: bool,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
@@ -1152,6 +1168,11 @@ impl WaylandConnection {
             horizontal_modifier: -1.0,
             button_pressed: None,
             mouse_focused_window: None,
+            foreign_surface: None,
+            pending_leave: None,
+            last_page_motion: None,
+            deferred_page_motion: None,
+            deferred_motion_armed: false,
             keyboard_focused_window: None,
             loop_handle: handle.clone(),
             enter_token: None,
@@ -1256,11 +1277,9 @@ impl WaylandConnection {
             .context("failed to receive initial Wayland state")
             .log_err();
 
+        let pump = WaylandPump::new(conn, event_queue, pointer)?;
         client.register_source(
-            handle.insert_source(WaylandSource::new(conn, event_queue), {
-                let mut client = pointer;
-                move |_, queue, _| queue.dispatch_pending(&mut client)
-            }),
+            handle.insert_source(pump, |_, _, _| {}),
             "failed to register Wayland connection source",
         )?;
 
@@ -1283,6 +1302,221 @@ impl WaylandConnection {
 
     pub(crate) fn graphical_environment(&self) -> GraphicalEnvironment {
         self.0.borrow().graphical_environment.clone()
+    }
+}
+
+/// brwsr: wakes GPUI's event loop when the reader thread puts an event on
+/// GPUI's queue.
+struct PingWaker(Ping);
+
+impl Wake for PingWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.ping();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.ping();
+    }
+}
+
+/// Stops and joins the Wayland reader thread when `WaylandPump` drops.
+struct ReaderHandle {
+    stop: Arc<AtomicBool>,
+    stop_tx: OwnedFd,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ReaderHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let byte = [1u8];
+        // SAFETY: `stop_tx` is an open pipe write fd; writing one byte wakes `poll`.
+        unsafe { libc::write(self.stop_tx.as_raw_fd(), byte.as_ptr().cast(), 1) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// brwsr: replaces `calloop_wayland_source::WaylandSource` so a dedicated
+/// thread reads the shared Wayland connection and wakes GPUI's thread only
+/// when GPUI's own `EventQueue` has events (not for Chromium's frames).
+struct WaylandPump {
+    ping_source: calloop::ping::PingSource,
+    waker: Waker,
+    queue: wayland_client::EventQueue<WaylandClientStatePtr>,
+    client: WaylandClientStatePtr,
+    _reader: ReaderHandle,
+}
+
+impl WaylandPump {
+    fn new(
+        conn: Connection,
+        mut queue: wayland_client::EventQueue<WaylandClientStatePtr>,
+        mut client: WaylandClientStatePtr,
+    ) -> anyhow::Result<Self> {
+        let (ping, ping_source) =
+            calloop::ping::make_ping().context("failed to create Wayland wakeup ping")?;
+        let waker = Waker::from(Arc::new(PingWaker(ping)));
+        let mut cx = Context::from_waker(&waker);
+        if let Poll::Ready(Err(err)) = queue.poll_dispatch_pending(&mut cx, &mut client) {
+            return Err(err).context("failed to dispatch initial Wayland events");
+        }
+        let (stop_rx, stop_tx) = cloexec_nonblocking_pipe()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = std::thread::Builder::new()
+            .name("wayland-reader".into())
+            .spawn({
+                let stop = stop.clone();
+                move || run_wayland_reader(conn, stop, stop_rx)
+            })
+            .context("failed to spawn Wayland reader thread")?;
+        Ok(Self {
+            ping_source,
+            waker,
+            queue,
+            client,
+            _reader: ReaderHandle {
+                stop,
+                stop_tx,
+                thread: Some(thread),
+            },
+        })
+    }
+}
+
+fn cloexec_nonblocking_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: `fds` points to a 2-element array for `pipe2`.
+    let ret = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
+    if ret < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `pipe2` returned two fresh owned file descriptors.
+    let rx = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    let tx = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    Ok((rx, tx))
+}
+
+fn run_wayland_reader(conn: Connection, stop: Arc<AtomicBool>, stop_rx: OwnedFd) {
+    let stop_fd = stop_rx.as_raw_fd();
+    while !stop.load(Ordering::Acquire) {
+        let Some(guard) = conn.prepare_read() else {
+            if let Err(err) = conn.backend().dispatch_inner_queue() {
+                if !matches!(
+                    &err,
+                    wayland_backend::client::WaylandError::Io(io)
+                        if io.kind() == std::io::ErrorKind::WouldBlock
+                ) {
+                    log::error!("wayland inner dispatch failed: {err}");
+                    break;
+                }
+            }
+            continue;
+        };
+        let wayland_fd = guard.connection_fd().as_raw_fd();
+        let mut fds = [
+            libc::pollfd {
+                fd: wayland_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stop_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: `fds` is a valid 2-element `pollfd` array for the duration of `poll`.
+        let ret = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        if ret < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            log::error!("wayland poll failed: {err}");
+            break;
+        }
+        if stop.load(Ordering::Acquire)
+            || (fds[1].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0
+        {
+            break;
+        }
+        if (fds[0].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0 {
+            match guard.read() {
+                Ok(_) => {}
+                Err(wayland_backend::client::WaylandError::Io(err))
+                    if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(err) => {
+                    log::error!("wayland read failed: {err}");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+impl EventSource for WaylandPump {
+    type Event = ();
+    type Metadata = ();
+    type Ret = ();
+    type Error = calloop::Error;
+
+    const NEEDS_EXTRA_LIFECYCLE_EVENTS: bool = true;
+
+    fn process_events<F>(
+        &mut self,
+        readiness: calloop::Readiness,
+        token: calloop::Token,
+        _callback: F,
+    ) -> Result<calloop::PostAction, Self::Error>
+    where
+        F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
+    {
+        let action = self
+            .ping_source
+            .process_events(readiness, token, |_, _| {})
+            .map_err(std::io::Error::other)?;
+        let mut cx = Context::from_waker(&self.waker);
+        if let Poll::Ready(Err(err)) = self.queue.poll_dispatch_pending(&mut cx, &mut self.client) {
+            log::error!("wayland event dispatch failed: {err}");
+            return Err(std::io::Error::other(err).into());
+        }
+        if let Err(wayland_backend::client::WaylandError::Io(err)) = self.queue.flush()
+            && err.kind() != std::io::ErrorKind::WouldBlock
+        {
+            return Err(err.into());
+        }
+        Ok(action)
+    }
+
+    fn register(
+        &mut self,
+        poll: &mut calloop::Poll,
+        token_factory: &mut calloop::TokenFactory,
+    ) -> calloop::Result<()> {
+        self.ping_source.register(poll, token_factory)
+    }
+
+    fn reregister(
+        &mut self,
+        poll: &mut calloop::Poll,
+        token_factory: &mut calloop::TokenFactory,
+    ) -> calloop::Result<()> {
+        self.ping_source.reregister(poll, token_factory)
+    }
+
+    fn unregister(&mut self, poll: &mut calloop::Poll) -> calloop::Result<()> {
+        self.ping_source.unregister(poll)
+    }
+
+    fn before_sleep(&mut self) -> calloop::Result<Option<(calloop::Readiness, calloop::Token)>> {
+        if let Err(wayland_backend::client::WaylandError::Io(err)) = self.queue.flush()
+            && err.kind() != std::io::ErrorKind::WouldBlock
+        {
+            return Err(err.into());
+        }
+        Ok(None)
     }
 }
 
@@ -1401,6 +1635,13 @@ impl WaylandConnection {
 
     pub(crate) fn set_cursor_style(&self, style: CursorStyle) {
         let mut state = self.0.borrow_mut();
+
+        if state
+            .foreign_surface
+            .is_some_and(|(_, kind)| kind == ForeignSurfaceKind::Page)
+        {
+            return;
+        }
 
         let need_update = state.cursor_style != Some(style)
             && (state.mouse_focused_window.is_none()
@@ -1783,6 +2024,66 @@ pub(crate) fn get_window(
     surface_id: &ObjectId,
 ) -> Option<WaylandWindowStatePtr> {
     state.windows.get(surface_id).cloned()
+}
+
+/// brwsr: identifies a non-GPUI Wayland surface (a Chromium page or an overlay
+/// subsurface above it) so GPUI's pointer forwards its events to the parent
+/// window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignSurfaceKind {
+    Page,
+    Overlay,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ForeignSurface {
+    pub parent_surface_id: u32,
+    pub origin: (f32, f32),
+    pub kind: ForeignSurfaceKind,
+}
+
+static FOREIGN_SURFACE: std::sync::OnceLock<fn(u32) -> Option<ForeignSurface>> =
+    std::sync::OnceLock::new();
+
+/// Sets the callback that maps a non-GPUI Wayland surface id to the GPUI
+/// window embedding it.
+pub fn set_foreign_surface_locator(locator: fn(u32) -> Option<ForeignSurface>) {
+    let _ = FOREIGN_SURFACE.set(locator);
+}
+
+fn locate_foreign_surface(surface_id: u32) -> Option<ForeignSurface> {
+    FOREIGN_SURFACE.get().and_then(|locate| locate(surface_id))
+}
+
+fn get_window_by_protocol_id(
+    state: &WaylandClientState,
+    surface_id: u32,
+) -> Option<WaylandWindowStatePtr> {
+    state
+        .windows
+        .iter()
+        .find(|(id, _)| id.protocol_id() == surface_id)
+        .map(|(_, window)| window.clone())
+}
+
+const PAGE_MOTION_INTERVAL: Duration = Duration::from_millis(8);
+
+fn page_motion_wait(last_sent: Option<Instant>, now: Instant) -> Option<Duration> {
+    let elapsed = now.saturating_duration_since(last_sent?);
+    (elapsed < PAGE_MOTION_INTERVAL).then(|| PAGE_MOTION_INTERVAL - elapsed)
+}
+
+fn foreign_position(
+    state: &WaylandClientState,
+    surface_x: f64,
+    surface_y: f64,
+) -> Option<Point<Pixels>> {
+    let (surface_id, _) = state.foreign_surface?;
+    let foreign = locate_foreign_surface(surface_id)?;
+    Some(point(
+        px(foreign.origin.0 + surface_x as f32),
+        px(foreign.origin.1 + surface_y as f32),
+    ))
 }
 
 impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {
@@ -2451,70 +2752,117 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 surface_y,
                 ..
             } => {
-                let position = point(px(surface_x as f32), px(surface_y as f32));
-                state.serial_tracker.update(SerialKind::MouseEnter, serial);
-                state.mouse_location = Some(position);
-                state.button_pressed = None;
-
-                if let Some(window) = get_window(&mut state, &surface.id()) {
-                    state.mouse_focused_window = Some(window.clone());
-
-                    state.enter_token = None;
-                    state.restore_cursor_after_hide();
-                    if let Some(style) = state.cursor_style {
-                        if let Some(cursor_shape_device) = &state.cursor_shape_device {
-                            cursor_shape_device.set_shape(serial, to_shape(style));
-                        } else {
-                            let scale = window.primary_output_scale();
-                            state.cursor.set_icon(
-                                wl_pointer,
-                                serial,
-                                cursor_style_to_icon_names(style),
-                                scale,
-                            );
-                        }
-                    }
-                    let modifiers = state.modifiers;
-                    drop(state);
-                    window.set_hovered(true);
-                    // No Motion follows Enter unless the pointer keeps moving, so synthesize
-                    // a MouseMove to establish hover at the entry position.
-                    window.handle_input(PlatformInput::MouseMove(MouseMoveEvent {
-                        position,
-                        pressed_button: None,
-                        modifiers,
-                    }));
-                }
-            }
-            wl_pointer::Event::Leave { .. } => {
-                if let Some(focused_window) = state.mouse_focused_window.clone() {
-                    let input = PlatformInput::MouseExited(MouseExitEvent {
-                        position: state.mouse_location.unwrap(),
+                let (window, foreign, position) = if let Some(window) = get_window(&mut state, &surface.id()) {
+                    (window, None, point(px(surface_x as f32), px(surface_y as f32)))
+                } else if let Some(info) = locate_foreign_surface(surface.id().protocol_id()) {
+                    let Some(window) = get_window_by_protocol_id(&state, info.parent_surface_id) else {
+                        return;
+                    };
+                    (
+                        window,
+                        Some((surface.id().protocol_id(), info.kind)),
+                        point(
+                            px(info.origin.0 + surface_x as f32),
+                            px(info.origin.1 + surface_y as f32),
+                        ),
+                    )
+                } else {
+                    return;
+                };
+                let on_page = foreign.is_some_and(|(_, kind)| kind == ForeignSurfaceKind::Page);
+                let left_window = state.pending_leave.take();
+                let same_window = left_window
+                    .as_ref()
+                    .is_some_and(|prev| prev.ptr_eq(&window));
+                if !same_window
+                    && let Some(prev_window) = left_window
+                {
+                    let exit = PlatformInput::MouseExited(MouseExitEvent {
+                        position: state.mouse_location.unwrap_or_default(),
                         pressed_button: state.button_pressed,
                         modifiers: state.modifiers,
                     });
-                    state.mouse_focused_window = None;
-                    state.mouse_location = None;
-                    state.button_pressed = None;
-                    state.cursor_hidden_window = None;
-
                     drop(state);
-                    focused_window.handle_input(input);
-                    focused_window.set_hovered(false);
+                    prev_window.handle_input(exit);
+                    prev_window.set_hovered(false);
+                    state = client.borrow_mut();
                 }
+
+                state.foreign_surface = foreign;
+                state.mouse_focused_window = Some(window.clone());
+                state.mouse_location = Some(position);
+                state.button_pressed = None;
+                state.deferred_page_motion = None;
+                state.last_page_motion = on_page.then(Instant::now);
+
+                if !on_page {
+                    state.serial_tracker.update(SerialKind::MouseEnter, serial);
+                    state.enter_token = None;
+                    state.restore_cursor_after_hide();
+                    let style = state.cursor_style.unwrap_or(CursorStyle::Arrow);
+                    if let Some(cursor_shape_device) = &state.cursor_shape_device {
+                        cursor_shape_device.set_shape(serial, to_shape(style));
+                    } else {
+                        let scale = window.primary_output_scale();
+                        state.cursor.set_icon(
+                            wl_pointer,
+                            serial,
+                            cursor_style_to_icon_names(style),
+                            scale,
+                        );
+                    }
+                }
+                let modifiers = state.modifiers;
+                drop(state);
+                if !same_window {
+                    window.set_hovered(true);
+                }
+                // No Motion follows Enter unless the pointer keeps moving, so synthesize
+                // a MouseMove to establish hover at the entry position.
+                window.handle_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers,
+                }));
+            }
+            wl_pointer::Event::Leave { surface, .. } => {
+                if state.mouse_focused_window.is_none() {
+                    return;
+                }
+                let matches_current = match state.foreign_surface {
+                    Some((surface_id, _)) => surface.id().protocol_id() == surface_id,
+                    None => get_window(&mut state, &surface.id()).is_some(),
+                };
+                if !matches_current {
+                    return;
+                }
+                state.foreign_surface = None;
+                state.deferred_page_motion = None;
+                state.last_page_motion = None;
+                state.pending_leave = state.mouse_focused_window.take();
             }
             wl_pointer::Event::Motion {
                 surface_x,
                 surface_y,
                 ..
             } => {
-                if state.mouse_focused_window.is_none() {
+                let Some(window) = state.mouse_focused_window.clone() else {
                     return;
-                }
-                state.mouse_location = Some(point(px(surface_x as f32), px(surface_y as f32)));
-                state.restore_cursor_after_hide();
-
-                if let Some(window) = state.mouse_focused_window.clone() {
+                };
+                let position = if state.foreign_surface.is_some() {
+                    let Some(pos) = foreign_position(&state, surface_x, surface_y) else {
+                        return;
+                    };
+                    pos
+                } else {
+                    point(px(surface_x as f32), px(surface_y as f32))
+                };
+                state.mouse_location = Some(position);
+                let on_page = state
+                    .foreign_surface
+                    .is_some_and(|(_, kind)| kind == ForeignSurfaceKind::Page);
+                if !on_page {
+                    state.restore_cursor_after_hide();
                     if window.is_blocked() {
                         let default_style = CursorStyle::Arrow;
                         if state.cursor_style != Some(default_style) {
@@ -2547,14 +2895,60 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     {
                         state.enter_token = None;
                     }
-                    let input = PlatformInput::MouseMove(MouseMoveEvent {
-                        position: state.mouse_location.unwrap(),
-                        pressed_button: state.button_pressed,
-                        modifiers: state.modifiers,
-                    });
-                    drop(state);
-                    window.handle_input(input);
                 }
+                if on_page && state.button_pressed.is_none() {
+                    let now = Instant::now();
+                    if let Some(remaining) = page_motion_wait(state.last_page_motion, now) {
+                        state.deferred_page_motion = Some((window, position));
+                        if !state.deferred_motion_armed {
+                            let client = this.clone();
+                            state.deferred_motion_armed = state
+                                .loop_handle
+                                .insert_source(
+                                    Timer::from_duration(remaining),
+                                    move |_, _, _| {
+                                        let Some(client) = client.0.upgrade() else {
+                                            return TimeoutAction::Drop;
+                                        };
+                                        let mut state = client.borrow_mut();
+                                        state.deferred_motion_armed = false;
+                                        let Some((window, position)) =
+                                            state.deferred_page_motion.take()
+                                        else {
+                                            return TimeoutAction::Drop;
+                                        };
+                                        if !state
+                                            .foreign_surface
+                                            .is_some_and(|(_, kind)| kind == ForeignSurfaceKind::Page)
+                                            || state.button_pressed.is_some()
+                                        {
+                                            return TimeoutAction::Drop;
+                                        }
+                                        state.last_page_motion = Some(Instant::now());
+                                        let input = PlatformInput::MouseMove(MouseMoveEvent {
+                                            position,
+                                            pressed_button: None,
+                                            modifiers: state.modifiers,
+                                        });
+                                        drop(state);
+                                        window.handle_input(input);
+                                        TimeoutAction::Drop
+                                    },
+                                )
+                                .is_ok();
+                        }
+                        return;
+                    }
+                    state.last_page_motion = Some(now);
+                }
+                state.deferred_page_motion = None;
+                let input = PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: state.button_pressed,
+                    modifiers: state.modifiers,
+                });
+                drop(state);
+                window.handle_input(input);
             }
             wl_pointer::Event::Button {
                 serial,
@@ -2562,6 +2956,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 state: WEnum::Value(button_state),
                 ..
             } => {
+                let button = linux_button_to_gpui(button);
+                let Some(button) = button else { return };
+                if state.mouse_focused_window.is_none() {
+                    return;
+                }
+                if state
+                    .foreign_surface
+                    .is_some_and(|(_, kind)| kind == ForeignSurfaceKind::Page)
+                    && matches!(button, MouseButton::Navigate(_))
+                {
+                    // Over a page, Chromium goes back or forward itself: passed
+                    // on, the window would go too.
+                    return;
+                }
+                state.deferred_page_motion = None;
                 // Record presses only. Requests referencing this serial (popup grabs,
                 // interactive moves) are declined when given a release serial.
                 if button_state == wl_pointer::ButtonState::Pressed {
@@ -2574,11 +2983,6 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         serial,
                         focused_surface,
                     );
-                }
-                let button = linux_button_to_gpui(button);
-                let Some(button) = button else { return };
-                if state.mouse_focused_window.is_none() {
-                    return;
                 }
                 match button_state {
                     wl_pointer::ButtonState::Pressed => {
@@ -2751,18 +3155,19 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.scroll_event_received = false;
                     let continuous = state.continuous_scroll_delta.take();
                     let discrete = state.discrete_scroll_delta.take();
-                    if let Some(continuous) = continuous {
-                        if let Some(window) = state.mouse_focused_window.clone() {
-                            let input = PlatformInput::Scroll(ScrollEvent {
-                                position: state.mouse_location.unwrap(),
-                                delta: ScrollDelta::Pixels(continuous),
-                                modifiers: state.modifiers,
-                                touch_phase: TouchPhase::Moved,
-                                source: ScrollSource::Pointer,
-                            });
-                            drop(state);
-                            window.handle_input(input);
-                        }
+                    if let Some(continuous) = continuous
+                        && let Some(window) = state.mouse_focused_window.clone()
+                    {
+                        let input = PlatformInput::Scroll(ScrollEvent {
+                            position: state.mouse_location.unwrap(),
+                            delta: ScrollDelta::Pixels(continuous),
+                            modifiers: state.modifiers,
+                            touch_phase: TouchPhase::Moved,
+                            source: ScrollSource::Pointer,
+                        });
+                        drop(state);
+                        window.handle_input(input);
+                        state = client.borrow_mut();
                     } else if let Some(discrete) = discrete
                         && let Some(window) = state.mouse_focused_window.clone()
                     {
@@ -2775,7 +3180,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         });
                         drop(state);
                         window.handle_input(input);
+                        state = client.borrow_mut();
                     }
+                }
+                if let Some(left_window) = state.pending_leave.take() {
+                    let input = PlatformInput::MouseExited(MouseExitEvent {
+                        position: state.mouse_location.unwrap_or_default(),
+                        pressed_button: state.button_pressed,
+                        modifiers: state.modifiers,
+                    });
+                    state.mouse_location = None;
+                    state.button_pressed = None;
+                    state.cursor_hidden_window = None;
+                    drop(state);
+                    left_window.handle_input(input);
+                    left_window.set_hovered(false);
                 }
             }
             _ => {}
@@ -3592,6 +4011,20 @@ mod tests {
         assert_eq!(
             text_input.cursor_rectangles.borrow().as_slice(),
             &[(10, 20, 1, 18)]
+        );
+    }
+
+    #[test]
+    fn throttles_page_motion_within_interval() {
+        let start = Instant::now();
+        assert_eq!(page_motion_wait(None, start), None);
+        assert_eq!(
+            page_motion_wait(Some(start), start + Duration::from_millis(2)),
+            Some(Duration::from_millis(6))
+        );
+        assert_eq!(
+            page_motion_wait(Some(start), start + Duration::from_millis(8)),
+            None
         );
     }
 }

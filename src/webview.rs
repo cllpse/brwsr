@@ -673,7 +673,7 @@ impl Render for WebView {
 
         // The compositor gives Chromium the page's input itself. GPUI gets
         // the pointer's too, as events of its own (see
-        // `embed::forward_pointer`), and the keyboard's: the view reacts to
+        // `embed::init_pointer`), and the keyboard's: the view reacts to
         // them, but forwards none.
         div()
             .id("webview")

@@ -23,8 +23,8 @@
 //! - Pages are drawn at the settings' zoom (150% unless set) by Chromium's
 //!   device scale factor (`--force-device-scale-factor`).
 //! - The compositor gives Chromium its input itself, so the view forwards
-//!   none to CEF. GPUI still gets the pointer's input over the page, as
-//!   events of its own (`forward_pointer`), for what the window does with
+//!   none to CEF. GPUI still gets the pointer's input over the page via its
+//!   own Wayland pointer (`init_pointer`), for what the window does with
 //!   it: the floating toolbar's hiding while reading, focus, closing a
 //!   menu.
 //! - What GPUI draws over the page (the floating toolbar, the context menu,
@@ -49,16 +49,13 @@
 //! have `set_ax_viewport_collapse`: the process declares version "next"
 //! (`api_version`), and calls it through that slot.
 
-use gpui_kit::AppContext as _;
 use cef::{rc::ConvertParam as _, rc::ConvertReturnValue as _, rc::Rc as _, *};
-use futures::{StreamExt as _, channel::mpsc};
 use std::{
     ffi::{c_int, c_void},
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 /// The CEF API version the process declares (see the module's docs).
@@ -413,419 +410,42 @@ unsafe extern "C" fn on_before_popup(
 
 // --- The pointer over Chromium's surfaces and the overlays ---
 
-/// What the pointer did, from its thread, by surface protocol id. Positions
-/// are in the surface, in logical pixels.
-enum PointerEvent {
-    Enter { surface: u32, at: (f64, f64) },
-    Leave { surface: u32 },
-    Motion { at: (f64, f64) },
-    Button { button: u32, pressed: bool },
-    /// One frame's scrolling: in pixels (touchpads), and in wheel notches.
-    Scroll { pixels: (f64, f64), notches: (f64, f64) },
-}
+static GPUI_SURFACE: AtomicU32 = AtomicU32::new(0);
 
-/// The overlays' surfaces (`subsurface::Overlay`), which get the default
-/// cursor: GPUI sets its cursor only while the pointer is over its own.
-static OVERLAY_SURFACES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-
-/// An overlay's surface, by protocol id (see `OVERLAY_SURFACES`).
-pub fn add_overlay_surface(id: u32) {
-    if let Ok(mut surfaces) = OVERLAY_SURFACES.lock() {
-        surfaces.push(id);
-    }
-}
-
-fn is_overlay_surface(id: u32) -> bool {
-    OVERLAY_SURFACES.lock().is_ok_and(|surfaces| surfaces.contains(&id))
-}
-
-/// Set to end the pointer's thread (`stop_pointer`).
-static STOP: AtomicBool = AtomicBool::new(false);
-type Stopper = (wayland_client::Connection, wayland_client::QueueHandle<PointerThread>, std::sync::mpsc::Receiver<()>);
-static STOPPER: Mutex<Option<Stopper>> = Mutex::new(None);
-
-/// Gives GPUI the pointer's input over surfaces it doesn't know: Chromium's
-/// page and popups, and the overlays above them. GPUI's own surface gets
-/// the pointer only where nothing covers it, so over the page GPUI would
-/// otherwise see none of it.
-///
-/// A thread of its own, on GPUI's connection and an event queue of its own,
-/// binds the seat's pointer: every `wl_pointer` of the connection gets each
-/// event. Events go to GPUI's thread, which hands them to the window as its
-/// own (`Window::dispatch_event`), at the place in the window: the
-/// overlay's, or the page's.
-pub fn forward_pointer(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    let (conn, gpui_surface) = match crate::subsurface::connection_of(window) {
-        Ok(found) => found,
+/// Connects GPUI's own pointer handling to Chromium's pages and the overlays
+/// above them. GPUI's surface gets the pointer only where nothing covers it;
+/// registering the foreign surface locator lets GPUI handle Wayland pointer
+/// events over embedded pages and overlays on its own thread.
+pub fn init_pointer(window: &gpui_kit::Window) {
+    match crate::subsurface::surface_id_of(window) {
+        Ok(surface_id) => {
+            GPUI_SURFACE.store(surface_id, Ordering::Relaxed);
+            gpui_linux::set_foreign_surface_locator(locate_foreign_surface);
+        }
         Err(error) => {
             eprintln!("brwsr: no pointer over embedded pages: {error}");
-            return;
         }
-    };
-    let (sender, mut receiver) = mpsc::unbounded();
-    let (stopped, on_stop) = std::sync::mpsc::channel();
-    let mut queue = conn.new_event_queue();
-    let qh = queue.handle();
-    conn.display().get_registry(&qh, ());
-    let _ = conn.flush();
-    if let Ok(mut stopper) = STOPPER.lock() {
-        *stopper = Some((conn.clone(), qh.clone(), on_stop));
     }
-    let spawned = std::thread::Builder::new().name("brwsr-pointer".into()).spawn(move || {
-        let mut state = PointerThread {
-            sender,
-            qh,
-            pointer: None,
-            shapes: None,
-            shape: None,
-            wheel: false,
-            scroll: None,
-        };
-        while !STOP.load(Ordering::Relaxed) {
-            if let Err(error) = queue.blocking_dispatch(&mut state) {
-                eprintln!("brwsr: pointer dispatch: {error}");
-                break;
-            }
-        }
-        let _ = stopped.send(());
-    });
-    if let Err(error) = spawned {
-        eprintln!("brwsr: no pointer over embedded pages: {error}");
-        return;
+}
+
+fn locate_foreign_surface(surface_id: u32) -> Option<gpui_linux::ForeignSurface> {
+    let parent_surface_id = GPUI_SURFACE.load(Ordering::Relaxed);
+    if parent_surface_id == 0 || surface_id == parent_surface_id {
+        return None;
     }
-    let handle = window.window_handle();
-    cx.spawn(async move |cx| {
-        let mut forward = Forward {
-            gpui_surface,
-            on: None,
-            at: (0., 0.),
-            position: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-            pressed: None,
-            clicks: 0,
-            last_click: None,
-        };
-        while let Some(event) = receiver.next().await {
-            let _ = cx.update_window(handle, |_, window, cx| forward.handle(event, window, cx));
-        }
+    if let Some(origin) = crate::subsurface::overlay_origin(surface_id) {
+        return Some(gpui_linux::ForeignSurface {
+            parent_surface_id,
+            origin,
+            kind: gpui_linux::ForeignSurfaceKind::Overlay,
+        });
+    }
+    let origin = placed()?.origin;
+    Some(gpui_linux::ForeignSurface {
+        parent_surface_id,
+        origin,
+        kind: gpui_linux::ForeignSurfaceKind::Page,
     })
-    .detach();
-}
-
-/// Ends the pointer's thread, before GPUI disconnects from the display.
-pub fn stop_pointer() {
-    let Some((conn, qh, stopped)) = STOPPER.lock().ok().and_then(|mut stopper| stopper.take()) else {
-        return;
-    };
-    STOP.store(true, Ordering::Relaxed);
-    // An event for its queue, to wake it.
-    conn.display().sync(&qh, ());
-    let _ = conn.flush();
-    let _ = stopped.recv_timeout(Duration::from_millis(200));
-}
-
-/// The pointer's thread: its pointer and the scrolling of the current
-/// frame.
-struct PointerThread {
-    sender: mpsc::UnboundedSender<PointerEvent>,
-    qh: wayland_client::QueueHandle<PointerThread>,
-    pointer: Option<wayland_client::protocol::wl_pointer::WlPointer>,
-    shapes: Option<CursorShapeManager>,
-    shape: Option<CursorShapeDevice>,
-    /// The frame's scrolling comes from a wheel: its continuous values are
-    /// left out, as GPUI does.
-    wheel: bool,
-    scroll: Option<((f64, f64), (f64, f64))>,
-}
-
-use wayland_protocols::wp::cursor_shape::v1::client::{
-    wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1 as CursorShapeDevice},
-    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1 as CursorShapeManager,
-};
-
-impl PointerThread {
-    fn send(&self, event: PointerEvent) {
-        let _ = self.sender.unbounded_send(event);
-    }
-
-    fn shape_device(&mut self) {
-        if self.shape.is_none()
-            && let (Some(shapes), Some(pointer)) = (&self.shapes, &self.pointer)
-        {
-            self.shape = Some(shapes.get_pointer(pointer, &self.qh, ()));
-        }
-    }
-
-    fn scrolled(&mut self) -> &mut ((f64, f64), (f64, f64)) {
-        self.scroll.get_or_insert(((0., 0.), (0., 0.)))
-    }
-}
-
-impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()> for PointerThread {
-    fn event(
-        state: &mut Self,
-        registry: &wayland_client::protocol::wl_registry::WlRegistry,
-        event: wayland_client::protocol::wl_registry::Event,
-        _: &(),
-        _: &wayland_client::Connection,
-        qh: &wayland_client::QueueHandle<Self>,
-    ) {
-        use wayland_client::protocol::{wl_registry::Event, wl_seat::WlSeat};
-        let Event::Global { name, interface, version } = event else {
-            return;
-        };
-        match interface.as_str() {
-            // The first seat: the desktop has one.
-            "wl_seat" if state.pointer.is_none() => {
-                registry.bind::<WlSeat, _, _>(name, version.min(8), qh, ());
-            }
-            "wp_cursor_shape_manager_v1" => {
-                state.shapes = Some(registry.bind(name, 1, qh, ()));
-                state.shape_device();
-            }
-            _ => {}
-        }
-    }
-}
-
-impl wayland_client::Dispatch<wayland_client::protocol::wl_seat::WlSeat, ()> for PointerThread {
-    fn event(
-        state: &mut Self,
-        seat: &wayland_client::protocol::wl_seat::WlSeat,
-        event: wayland_client::protocol::wl_seat::Event,
-        _: &(),
-        _: &wayland_client::Connection,
-        qh: &wayland_client::QueueHandle<Self>,
-    ) {
-        use wayland_client::{WEnum, protocol::wl_seat::{Capability, Event}};
-        if let Event::Capabilities { capabilities: WEnum::Value(capabilities) } = event
-            && capabilities.contains(Capability::Pointer)
-            && state.pointer.is_none()
-        {
-            state.pointer = Some(seat.get_pointer(qh, ()));
-            state.shape_device();
-        }
-    }
-}
-
-impl wayland_client::Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()> for PointerThread {
-    fn event(
-        state: &mut Self,
-        _: &wayland_client::protocol::wl_pointer::WlPointer,
-        event: wayland_client::protocol::wl_pointer::Event,
-        _: &(),
-        _: &wayland_client::Connection,
-        _: &wayland_client::QueueHandle<Self>,
-    ) {
-        use wayland_client::{
-            Proxy as _, WEnum,
-            protocol::wl_pointer::{Axis, AxisSource, ButtonState, Event},
-        };
-        let axis = |axis: Axis, value: f64| match axis {
-            Axis::HorizontalScroll => (value, 0.),
-            _ => (0., value),
-        };
-        match event {
-            Event::Enter { serial, surface: wl_surface, surface_x, surface_y } => {
-                let surface = wl_surface.id().protocol_id();
-                if is_overlay_surface(surface)
-                    && let Some(shape) = &state.shape
-                {
-                    shape.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
-                }
-                state.send(PointerEvent::Enter { surface, at: (surface_x, surface_y) });
-            }
-            Event::Leave { surface, .. } => {
-                state.send(PointerEvent::Leave { surface: surface.id().protocol_id() });
-            }
-            Event::Motion { surface_x, surface_y, .. } => {
-                state.send(PointerEvent::Motion { at: (surface_x, surface_y) });
-            }
-            Event::Button { button, state: WEnum::Value(pressed), .. } => {
-                state.send(PointerEvent::Button { button, pressed: pressed == ButtonState::Pressed });
-            }
-            Event::AxisSource { axis_source: WEnum::Value(source) } => {
-                state.wheel = source == AxisSource::Wheel;
-            }
-            Event::Axis { axis: WEnum::Value(which), value, .. } => {
-                if !state.wheel {
-                    let (x, y) = axis(which, value);
-                    let (pixels, _) = state.scrolled();
-                    pixels.0 += x;
-                    pixels.1 += y;
-                }
-            }
-            Event::AxisDiscrete { axis: WEnum::Value(which), discrete } => {
-                let (x, y) = axis(which, discrete as f64);
-                let (_, notches) = state.scrolled();
-                notches.0 += x;
-                notches.1 += y;
-            }
-            Event::AxisValue120 { axis: WEnum::Value(which), value120 } => {
-                let (x, y) = axis(which, value120 as f64 / 120.);
-                let (_, notches) = state.scrolled();
-                notches.0 += x;
-                notches.1 += y;
-            }
-            Event::Frame => {
-                state.wheel = false;
-                if let Some((pixels, notches)) = state.scroll.take() {
-                    state.send(PointerEvent::Scroll { pixels, notches });
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-impl wayland_client::Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for PointerThread {
-    fn event(
-        _: &mut Self,
-        _: &wayland_client::protocol::wl_callback::WlCallback,
-        _: wayland_client::protocol::wl_callback::Event,
-        _: &(),
-        _: &wayland_client::Connection,
-        _: &wayland_client::QueueHandle<Self>,
-    ) {
-    }
-}
-
-wayland_client::delegate_noop!(PointerThread: ignore CursorShapeManager);
-wayland_client::delegate_noop!(PointerThread: ignore CursorShapeDevice);
-
-/// Linux's button codes (input-event-codes.h).
-const BTN_LEFT: u32 = 0x110;
-const BTN_RIGHT: u32 = 0x111;
-const BTN_MIDDLE: u32 = 0x112;
-
-/// As GPUI's Wayland client counts clicks, and scrolls.
-const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
-const DOUBLE_CLICK_DISTANCE: f32 = 5.;
-const SCROLL_LINES: f32 = 3.;
-const SCROLL_PIXELS: f32 = 3.;
-
-/// The pointer's state on GPUI's thread, for the events it gives the window.
-struct Forward {
-    gpui_surface: u32,
-    /// The surface the pointer is over, unless it's GPUI's own.
-    on: Option<u32>,
-    /// Where on it.
-    at: (f64, f64),
-    /// Where in the window, as last given.
-    position: gpui_kit::Point<gpui_kit::Pixels>,
-    pressed: Option<gpui_kit::MouseButton>,
-    clicks: usize,
-    last_click: Option<(Instant, gpui_kit::MouseButton, gpui_kit::Point<gpui_kit::Pixels>)>,
-}
-
-impl Forward {
-    /// Where the pointer is in the window: on an overlay, from its place;
-    /// on anything else of Chromium's, from the page's.
-    fn locate(&mut self) -> Option<gpui_kit::Point<gpui_kit::Pixels>> {
-        let surface = self.on?;
-        let origin = crate::subsurface::overlay_origin(surface).or_else(|| placed().map(|placed| placed.origin))?;
-        self.position = gpui_kit::point(
-            gpui_kit::px(origin.0 + self.at.0 as f32),
-            gpui_kit::px(origin.1 + self.at.1 as f32),
-        );
-        Some(self.position)
-    }
-
-    fn handle(&mut self, event: PointerEvent, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-        use gpui_kit::{
-            MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-            PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px,
-        };
-        let modifiers = window.modifiers();
-        let input = match event {
-            PointerEvent::Enter { surface, at } => {
-                self.pressed = None;
-                if surface == self.gpui_surface {
-                    self.on = None;
-                    return;
-                }
-                self.on = Some(surface);
-                self.at = at;
-                let Some(position) = self.locate() else { return };
-                PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers })
-            }
-            PointerEvent::Leave { surface } => {
-                if self.on != Some(surface) {
-                    return;
-                }
-                self.on = None;
-                let pressed_button = self.pressed.take();
-                // Onto GPUI's surface, whose own events may have come first:
-                // the pointer is in the window.
-                if window.is_window_hovered() {
-                    return;
-                }
-                PlatformInput::MouseExited(MouseExitEvent { position: self.position, pressed_button, modifiers })
-            }
-            PointerEvent::Motion { at } => {
-                self.at = at;
-                let Some(position) = self.locate() else { return };
-                PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: self.pressed, modifiers })
-            }
-            PointerEvent::Button { button, pressed } => {
-                let button = match button {
-                    BTN_LEFT => MouseButton::Left,
-                    BTN_RIGHT => MouseButton::Right,
-                    BTN_MIDDLE => MouseButton::Middle,
-                    // Over a page, Chromium goes back or forward on these
-                    // itself, as Chrome does: passed on, the window went too,
-                    // two pages a press.
-                    _ => return,
-                };
-                let Some(position) = self.locate() else { return };
-                if pressed {
-                    let now = Instant::now();
-                    let again = self.last_click.is_some_and(|(at, last, place)| {
-                        now.duration_since(at) < DOUBLE_CLICK_INTERVAL
-                            && last == button
-                            && (f32::from(place.x - position.x)).abs() <= DOUBLE_CLICK_DISTANCE
-                            && (f32::from(place.y - position.y)).abs() <= DOUBLE_CLICK_DISTANCE
-                    });
-                    self.clicks = if again { self.clicks + 1 } else { 1 };
-                    self.last_click = Some((now, button, position));
-                    self.pressed = Some(button);
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button,
-                        position,
-                        modifiers,
-                        click_count: self.clicks,
-                        first_mouse: false,
-                    })
-                } else {
-                    self.pressed = None;
-                    PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: self.clicks })
-                }
-            }
-            PointerEvent::Scroll { pixels, notches } => {
-                let Some(position) = self.locate() else { return };
-                // Up the page is positive, as GPUI has it; with Shift,
-                // across.
-                let flip = |(x, y): (f64, f64), by: f32| {
-                    let (x, y) = (-(x as f32) * by, -(y as f32) * by);
-                    if modifiers.shift { (x + y, 0.) } else { (x, y) }
-                };
-                let delta = if pixels != (0., 0.) {
-                    let (x, y) = flip(pixels, SCROLL_PIXELS);
-                    ScrollDelta::Pixels(point(px(x), px(y)))
-                } else {
-                    let (x, y) = flip(notches, SCROLL_LINES);
-                    ScrollDelta::Lines(point(x, y))
-                };
-                PlatformInput::Scroll(ScrollEvent {
-                    position,
-                    delta,
-                    modifiers,
-                    touch_phase: TouchPhase::Moved,
-                    source: ScrollSource::Pointer,
-                })
-            }
-        };
-        window.dispatch_event(input, cx);
-    }
 }
 
 #[cfg(test)]

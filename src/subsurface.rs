@@ -202,11 +202,10 @@ fn window_surface(window: &Window) -> Result<(&'static Globals, WlSurface), Stri
     Ok((globals, parent))
 }
 
-/// GPUI's connection, for a thread of embed.rs's own, and the protocol id of
-/// `window`'s surface.
-pub fn connection_of(window: &Window) -> Result<(Connection, u32), String> {
-    let (globals, surface) = window_surface(window)?;
-    Ok((globals.conn.clone(), surface.id().protocol_id()))
+/// The protocol id of `window`'s Wayland surface.
+pub fn surface_id_of(window: &Window) -> Result<u32, String> {
+    let (_, surface) = window_surface(window)?;
+    Ok(surface.id().protocol_id())
 }
 
 /// Where in the window the overlay with the surface `id` (its protocol id)
@@ -450,8 +449,7 @@ impl OverlayLayer {
         let subsurface = subcompositor.get_subsurface(&surface, &parent, qh, ());
         let viewport = viewporter.get_viewport(&surface, qh, ());
         // No input until `show` says where; then the pointer's input over
-        // the part goes to GPUI, through embed.rs.
-        crate::embed::add_overlay_surface(surface.id().protocol_id());
+        // the part goes to GPUI, through `locate_foreign_surface` in embed.rs.
         let empty = compositor.create_region(qh, ());
         surface.set_input_region(Some(&empty));
         empty.destroy();
@@ -589,7 +587,7 @@ impl OverlayLayer {
             self.placed = Some((position, source, destination));
         }
         // Over the page, the part takes the pointer where it draws
-        // something to use, for GPUI (see `embed::forward_pointer`).
+        // something to use, for GPUI (see `embed::init_pointer`).
         let region: Vec<_> = input
             .iter()
             .map(|input| {

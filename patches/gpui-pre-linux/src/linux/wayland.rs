@@ -10,6 +10,7 @@ mod window;
 pub mod layer_shell;
 
 pub(crate) use client::*;
+pub use client::{ForeignSurface, ForeignSurfaceKind, set_foreign_surface_locator};
 
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 

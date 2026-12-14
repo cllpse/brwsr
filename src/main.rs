@@ -93,7 +93,6 @@ fn main() {
                     // follows is shutting down.
                     perf::finish();
                     library::save_history_now();
-                    embed::stop_pointer();
                     webview::close_all(cx);
                     cef_app::shutdown();
                     if incognito::on() {
@@ -124,7 +123,7 @@ fn main() {
                 |window, cx| {
                     let surfaces = embed::surfaces_of(window).expect("brwsr needs a Wayland window");
                     start_cef(&args, surfaces);
-                    embed::forward_pointer(window, cx);
+                    embed::init_pointer(window);
                     cx.new(|cx| browser::BrowserWindow::new(window, cx))
                 },
             )
