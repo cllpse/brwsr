@@ -13,8 +13,9 @@ out=dist/$dir
 
 # Source paths in the binary (panic messages) read ~/… and ./… instead of
 # this machine's. Its own target dir: other flags would rebuild target/release.
+# The dist profile is release optimized across crates (see Cargo.toml).
 RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
-  cargo build --release --locked --target-dir target/package
+  cargo build --profile dist --locked --target-dir target/package
 
 cef_dir=$(dirname "$(find -L .cef -name libcef.so | head -1)")
 rm -rf "$out" "$out.tar.zst"
@@ -23,7 +24,7 @@ for f in "$cef_dir"/*; do
   case "$(basename "$f")" in include|cmake|libcef_dll|tests|CMakeLists.txt|*.txt|*.md|archive.json) continue ;; esac
   cp -rL "$f" "$out/app/"
 done
-install -m755 "target/package/release/$name" "$out/app/$name"
+install -m755 "target/package/dist/$name" "$out/app/$name"
 # libcef.so alone carries over a gigabyte of debug symbols.
 strip --strip-unneeded "$out/app/libcef.so" "$out/app/libvk_swiftshader.so" "$out/app/libvulkan.so.1"
 strip "$out/app/$name"

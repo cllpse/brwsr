@@ -51,6 +51,16 @@ base64 = "0.22"
 sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
+# The release package's build (package.sh): optimized across crates, with
+# one code generation unit, which takes longer to build than `--release`
+# does for the edit-and-run loop. The ad blocker's request check, which
+# runs for every request a page makes, took 2.99 µs rather than 3.46
+# (adblock-rust 0.13.6 on 84 requests, 2026-12-13).
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
 # GPUI's Linux renderer can't draw external GPU textures, or say when
 # something is drawn over one. This copy adds both;
 # patches/gpui-pre-wgpu.diff shows the change.
