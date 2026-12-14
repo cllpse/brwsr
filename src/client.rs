@@ -346,7 +346,7 @@ pub struct State {
     /// there, so the view shows white, as a page does before it paints.
     pub drawn: bool,
 
-    pub url: String,
+    pub url: Arc<str>,
     pub title: String,
     /// Where the page's favicon is, as the page last said.
     pub favicon_url: Option<String>,
@@ -356,7 +356,7 @@ pub struct State {
     pub favicon: Option<Favicon>,
     /// The host of the page the main frame shows. Not `url`'s: that's set to
     /// a typed address before it loads.
-    pub page_host: Option<String>,
+    pub page_host: Option<Arc<str>>,
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -499,13 +499,13 @@ wrap_display_handler! {
                 self.handlers.update(move |state| {
                     // A different site: its favicon (if any) is announced
                     // anew, and the last one's doesn't stay meanwhile.
-                    let host = host_of(&url);
+                    let host = host_of(&url).map(Arc::from);
                     if host != state.page_host {
                         state.favicon_url = None;
                         state.favicon = None;
                         state.page_host = host;
                     }
-                    state.url = url;
+                    state.url = Arc::from(url);
                 });
             }
         }
@@ -764,7 +764,7 @@ wrap_life_span_handler! {
             // state is there for them.
             self.handlers.update(move |state| {
                 let popup = State::adopt(id, shared);
-                popup.borrow_mut().url = url;
+                popup.borrow_mut().url = Arc::from(url);
                 state.popups.push(popup);
             });
             0
@@ -1207,7 +1207,7 @@ pub fn show_dev_tools(browser: &Browser, at: Option<(i32, i32)>) -> Option<Share
     })?;
     opened.then(|| {
         let state = State::adopt(id, shared);
-        state.borrow_mut().url = DEV_TOOLS_URL.into();
+        state.borrow_mut().url = Arc::from(DEV_TOOLS_URL);
         state
     })
 }

@@ -282,7 +282,7 @@ pub struct TabState {
     /// The window is out of sight.
     pub window_hidden: bool,
     /// The host of the page shown, if any.
-    pub host: Option<String>,
+    pub host: Option<std::sync::Arc<str>>,
     /// The display's frame rate, which Chromium draws the page at.
     pub rate: i32,
     pub loading: bool,

@@ -211,7 +211,7 @@ impl Global for WebViews {}
 impl WebView {
     pub fn new(url: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = State::new();
-        state.borrow_mut().url = url.to_string();
+        state.borrow_mut().url = Arc::from(url);
         Self::build(state, Some(url), window, cx)
     }
 
@@ -288,8 +288,15 @@ impl WebView {
         self.browser.as_ref()?.host()
     }
 
-    pub fn url(&self) -> String {
+    /// The page's address, shared: cloning it is a pointer's rather
+    /// than a string's, so renders can hold it across a frame.
+    pub fn url(&self) -> Arc<str> {
         self.state.borrow().url.clone()
+    }
+
+    /// The host of the page the main frame shows, as last reported.
+    pub fn page_host(&self) -> Option<Arc<str>> {
+        self.state.borrow().page_host.clone()
     }
 
     /// Opens DevTools for the page, inspecting the element at `at` (DIPs in
@@ -370,7 +377,7 @@ impl WebView {
     }
 
     pub fn load_url(&self, url: &str) {
-        self.state.borrow_mut().url = url.to_string();
+        self.state.borrow_mut().url = Arc::from(url);
         if let Some(frame) = self.browser.as_ref().and_then(|browser| browser.main_frame()) {
             frame.load_url(Some(&url.into()));
         }

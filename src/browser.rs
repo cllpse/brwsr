@@ -370,7 +370,7 @@ struct Tab {
     /// opened from the same page line up after it in order.
     opener: Option<(u64, String)>,
     /// The page last recorded in history for this tab.
-    visited: Option<String>,
+    visited: Option<Arc<str>>,
     /// Whether the tab's next page came from the smart search field, which
     /// history counts as typed.
     typed: bool,
@@ -382,13 +382,13 @@ struct Tab {
 
 /// A sleeping tab's page.
 struct Asleep {
-    url: String,
+    url: Arc<str>,
     title: String,
 }
 
 impl Tab {
     /// The tab's page's address: its view's, or a sleeping tab's.
-    fn url(&self, cx: &App) -> Option<String> {
+    fn url(&self, cx: &App) -> Option<Arc<str>> {
         match (&self.view, &self.asleep) {
             (Some(view), _) => Some(view.read(cx).url()),
             (None, Some(asleep)) => Some(asleep.url.clone()),
@@ -811,12 +811,17 @@ pub struct Browser {
     /// it). Until then, the active tab can be dragged like any other.
     editing: bool,
     /// Closed tabs' places and pages, the last closed last, to reopen.
-    closed: Vec<(usize, String)>,
+    closed: Vec<(usize, Arc<str>)>,
     /// The tabs open when brwsr last closed, until reopened: Ctrl+Shift+T
     /// opens them once `closed` is empty, as in Chrome (see `session.rs`).
     last_session: Option<Session>,
     /// The tabs as last saved, to save them again only when they change.
     saved_session: Session,
+    /// The tabs' addresses and which is in front as last checked: a
+    /// cheap fingerprint (pointer clones) so most notifies skip
+    /// building and comparing a Session of strings.
+    session_urls: Vec<Arc<str>>,
+    session_active: usize,
     /// Tabs closed as they turned out to be downloads, kept open out of
     /// sight until their downloads end: CEF stops reporting on a download
     /// once its browser closes.
@@ -872,7 +877,7 @@ pub struct Browser {
     /// The toolbar hidden while reading (see `floating.rs`), and the page in
     /// front when it was last shown: a new page shows it.
     hiding: crate::floating::Hiding,
-    hiding_url: String,
+    hiding_url: Arc<str>,
     /// Small until used: whether the pointer is over the floating toolbar.
     toolbar_hovered: bool,
     /// Its way between small and full, from when it was first drawn
@@ -966,6 +971,8 @@ impl Browser {
             closed: Vec::new(),
             last_session: Session::last(),
             saved_session: Session::default(),
+            session_urls: Vec::new(),
+            session_active: 0,
             parked: Vec::new(),
             active_hovered: false,
             grab_hovered: false,
@@ -989,7 +996,7 @@ impl Browser {
             outside_press: None,
             first_click: None,
             hiding: crate::floating::Hiding::default(),
-            hiding_url: String::new(),
+            hiding_url: Arc::default(),
             toolbar_hovered: false,
             morph: None,
             small_width: None,
@@ -1069,7 +1076,7 @@ impl Browser {
                 || page.browser_id().is_some_and(|id| downloads.going_in(id));
             // DevTools couldn't load again, and needs its page awake.
             let dev_tools = crate::client::is_dev_tools(&url) || page.dev_tools().is_some();
-            if busy || dev_tools || url.is_empty() || url.starts_with(&own) || url == "about:blank" {
+            if busy || dev_tools || url.is_empty() || url.starts_with(&own) || &*url == "about:blank" {
                 continue;
             }
             tab.asleep = Some(Asleep { url, title: page.title() });
@@ -1091,7 +1098,7 @@ impl Browser {
             && self.tabs[0].asleep.is_none()
             && self.tabs[0].view.as_ref().is_none_or(|view| {
                 let url = view.read(cx).url();
-                url.is_empty() || url == "about:blank" || url == Searcher::current().engine().home()
+                url.is_empty() || &*url == "about:blank" || &*url == Searcher::current().engine().home().as_str()
             });
         if lone {
             self.tabs.clear();
@@ -1107,7 +1114,7 @@ impl Browser {
             self.tabs[ix].fresh = false;
             if wait && i != session.active {
                 let title = library::lock().visited(url).map(|page| page.title.clone()).unwrap_or_default();
-                self.tabs[ix].asleep = Some(Asleep { url: url.clone(), title });
+                self.tabs[ix].asleep = Some(Asleep { url: Arc::from(url.as_str()), title });
                 continue;
             }
             let view = self.create_view(ix, url, window, cx);
@@ -1125,12 +1132,17 @@ impl Browser {
         if self.tabs.is_empty() {
             return;
         }
-        let urls: Vec<String> = self
+        let urls: Vec<Arc<str>> = self
             .tabs
             .iter()
             .map(|tab| tab.url(cx).unwrap_or_default())
             .collect();
-        let session = Session::new(urls.iter().map(String::as_str), self.active);
+        if urls == self.session_urls && self.active == self.session_active {
+            return;
+        }
+        self.session_urls = urls.clone();
+        self.session_active = self.active;
+        let session = Session::new(urls.iter().map(|url| url.as_ref()), self.active);
         if session.tabs.is_empty() || session == self.saved_session {
             return;
         }
@@ -1830,12 +1842,12 @@ impl Browser {
             return;
         }
         let mut library = library::lock();
-        if tab.visited.as_deref() == Some(url.as_str()) {
+        if tab.visited.as_deref() == Some(&*url) {
             library.retitle(&url, &title);
         } else {
             // The title may still be the last page's; it's updated when the
             // new one's comes.
-            library.visit(&url, if title == url { "" } else { &title }, tab.typed);
+            library.visit(&url, if title.as_str() == &*url { "" } else { &title }, tab.typed);
             tab.visited = Some(url);
             tab.typed = false;
         }
@@ -1876,7 +1888,7 @@ impl Browser {
             // Without tracking parameters, so it copies without them.
             Some(view) if self.address_focused(window, cx) => {
                 let url = view.read(cx).url();
-                if settings::lock().is_on(Toggle::CleanLinks) { crate::privacy::clean_url(&url) } else { url }
+                if settings::lock().is_on(Toggle::CleanLinks) { crate::privacy::clean_url(&url) } else { url.to_string() }
             }
             Some(_) => self.tabs[self.active].title(cx),
             None => String::new(),
@@ -1894,7 +1906,7 @@ impl Browser {
     /// The active tab's page, if it can be bookmarked: brwsr's own pages
     /// (history, bookmarks, downloads, settings) have their buttons, and
     /// can't.
-    fn bookmarkable_url(&self, cx: &App) -> Option<String> {
+    fn bookmarkable_url(&self, cx: &App) -> Option<Arc<str>> {
         let own = format!("{}://", pages::SCHEME);
         self.active_view()
             .map(|view| view.read(cx).url())
@@ -2557,7 +2569,7 @@ impl Browser {
     /// editing starts, a grab area over the field lets the tab
     /// be dragged (and hands clicks to the field, see `click_address`).
     fn render_active_tab(
-        &self,
+        &mut self,
         width: f32,
         controls: f32,
         shown: Shown,
