@@ -674,8 +674,8 @@ fn toggles(settings: &Settings, list: &[Toggle]) -> String {
                 "Shows a page's tooltip by the pointer, as a link or button describes itself on hover.",
             ),
             Toggle::DarkPages => (
-                "Dark pages with a dark theme",
-                "Darkens pages that have no dark look of their own while the theme is dark. Some can look wrong: images, charts, brand colors. The Dark pages button (shown under Toolbar buttons) or its key turns it on or off by hand, until this or the theme changes.",
+                "Force dark pages",
+                "Forces dark mode on pages that have no dark look of their own, per site, while the theme is dark: a site stays in its own look until the Dark pages button or its key forces it dark, and that choice is remembered for the site. The button and key are available only under a dark theme. Some can look wrong: images, charts, brand colors. Turning this off stops the forcing everywhere, without forgetting the sites.",
             ),
             Toggle::SleepTabs => (
                 "Sleep tabs",
@@ -953,7 +953,7 @@ fn describe_button(button: Button) -> (&'static str, &'static str, &'static str)
         Button::CloseTab => ("Close tab", "Tabs", "Closes a tab. Shows on the tab under the pointer."),
         Button::BookmarkTab => ("Bookmark", "Active tab", "Bookmarks the page. Shows on the active tab under the pointer."),
         Button::NewTab => ("New tab", "Right", "Opens a new tab."),
-        Button::DarkPages => ("Dark pages", "Right", "Darkens pages that have no dark look of their own, or stops. Its shortcut does the same."),
+        Button::DarkPages => ("Force dark mode", "Right", "Forces dark mode on pages that have no dark look of their own on this site, or stops forcing; remembered for the site. Available only under a dark theme. Its shortcut does the same."),
         Button::AdBlockSite => ("Ad blocking for the site", "Right", "Turns blocking ads and trackers off for the site in front, or on again, and reloads it."),
         Button::Downloads => ("Downloads", "Right", "Opens Downloads. Shows while the list has downloads in it."),
         Button::Bookmarks => ("Bookmarks", "Right", "Opens Bookmarks."),

@@ -37,7 +37,8 @@ pub enum Button {
     CloseTab,
     /// The bookmark toggle that shows on the hovered active tab.
     BookmarkTab,
-    /// Dark pages on or off (see `dark.rs`). Hidden until shown.
+    /// Force dark mode on or off for the site (see `dark.rs`). Hidden
+    /// until shown, and shown only under a dark theme.
     DarkPages,
     /// Ad blocking on or off for the site in front.
     AdBlockSite,
@@ -136,8 +137,8 @@ pub enum Toggle {
     Keywords,
     /// Pages' tooltips show by the pointer.
     Tooltips,
-    /// Pages without a dark look of their own are darkened while the theme
-    /// is dark (see `dark.rs`). Off unless turned on.
+    /// Pages without a dark look of their own are forced dark, per site,
+    /// while the theme is dark (see `dark.rs`). Off unless turned on.
     DarkPages,
     /// Tabs not looked at for `SLEEP_AFTER` give up their page's process,
     /// and load it again when shown (see `browser.rs`).
@@ -409,6 +410,11 @@ struct Saved {
     /// The sites (registrable domains) ad blocking leaves alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     no_ad_block: Vec<String>,
+    /// The sites (registrable domains) dark pages were turned on for, by
+    /// hand (see `dark.rs`). A site not listed is off: dark pages are never
+    /// on for a site until asked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    dark_pages_sites: Vec<String>,
     /// Keys changed from their defaults: a shortcut's name, and its keys in
     /// GPUI's notation (`ctrl-shift-t`), none to have none (see `keys.rs`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -453,6 +459,18 @@ pub fn ad_block_skips(host: &str) -> bool {
     LazyLock::force(&SETTINGS);
     let site = site_of(host);
     NO_AD_BLOCK.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&site)
+}
+
+/// The sites dark pages were turned on for, as last saved or read, for
+/// CEF's UI thread (`client::emulate_auto_dark`).
+static DARK_PAGES_SITES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// Whether dark pages were turned on for `host`'s site, without taking the
+/// settings' lock.
+pub fn darkens_site(host: &str) -> bool {
+    LazyLock::force(&SETTINGS);
+    let site = site_of(host);
+    DARK_PAGES_SITES.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&site)
 }
 
 /// The site of `host`: its registrable domain (`news.example.co.uk` is
@@ -648,6 +666,27 @@ impl Settings {
         self.save();
     }
 
+    /// Whether dark pages were turned on for `host`'s site (see `dark.rs`).
+    pub fn darkens_site(&self, host: &str) -> bool {
+        let site = site_of(host);
+        self.saved.dark_pages_sites.contains(&site)
+    }
+
+    /// Turns dark pages on or off for `host`'s site, and saves it: the
+    /// choice lasts across quits, and only for that site.
+    pub fn set_dark_pages_for(&mut self, host: &str, on: bool) {
+        let site = site_of(host);
+        if site.is_empty() || on == self.darkens_site(&site) {
+            return;
+        }
+        if on {
+            self.saved.dark_pages_sites.push(site);
+        } else {
+            self.saved.dark_pages_sites.retain(|darkened| *darkened != site);
+        }
+        self.save();
+    }
+
     /// The keys changed from their defaults (see `keys.rs`).
     pub fn keys(&self) -> &BTreeMap<String, Vec<String>> {
         &self.saved.keys
@@ -746,6 +785,7 @@ impl Settings {
             .fold(0, |bits, toggle| bits | toggle.bit());
         LIVE.store(bits, Ordering::Relaxed);
         *NO_AD_BLOCK.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = self.saved.no_ad_block.clone();
+        *DARK_PAGES_SITES.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = self.saved.dark_pages_sites.clone();
     }
 
     /// Moves the toolbar; the windows follow.
@@ -963,6 +1003,22 @@ mod tests {
         assert!(settings.saved.no_ad_block.is_empty());
         assert_eq!(site_of("localhost"), "localhost");
         assert_eq!(site_of("192.168.1.2"), "192.168.1.2");
+    }
+
+    #[test]
+    fn darkens_only_sites_turned_on_by_hand() {
+        let mut settings = Settings::in_memory();
+        // Off for every site until asked, whatever the setting says.
+        assert!(!settings.darkens_site("example.com"));
+        settings.set_dark_pages_for("news.example.co.uk", true);
+        assert!(settings.darkens_site("www.example.co.uk") && !settings.darkens_site("other.co.uk"));
+        assert_eq!(settings.saved.dark_pages_sites, ["example.co.uk"]);
+        settings.set_dark_pages_for("example.co.uk", true);
+        assert_eq!(settings.saved.dark_pages_sites, ["example.co.uk"]);
+        settings.set_dark_pages_for("example.co.uk", false);
+        assert!(!settings.darkens_site("example.co.uk") && settings.saved.dark_pages_sites.is_empty());
+        settings.set_dark_pages_for("", true);
+        assert!(settings.saved.dark_pages_sites.is_empty());
     }
 
     #[test]

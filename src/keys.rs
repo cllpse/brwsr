@@ -46,7 +46,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("toggle-fullscreen", "Fullscreen", &["f11"]),
     shortcut("reset-zoom", "Reset the page's zoom", &["ctrl-0"]),
     shortcut("new-incognito-window", "New incognito window", &["ctrl-shift-n"]),
-    shortcut("toggle-dark-pages", "Dark pages on or off", &[]),
+    shortcut("toggle-dark-pages", "Force dark mode on or off for this site", &[]),
     // Chromium's name and keys.
     shortcut("dev-tools", "Developer tools", &["ctrl-shift-i", "f12"]),
 ];

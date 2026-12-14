@@ -2,6 +2,10 @@
 
 What went into each release, newest first. Each version's page on [GitHub's releases](https://github.com/cllpse/brwsr/releases) has its archive, install steps and known limits.
 
+## Unreleased
+
+- **Force dark mode, per site.** The Dark pages button forces dark mode on the site in front, and is shown only under a dark theme: it starts off, remembers its choice for that site across quits, and a different site's tab is unaffected until forced there.
+
 ## 0.16.11 (14 December 2026)
 
 - **Pages with many elements run faster.** The ad block lists' generic hiding rules, which name ads by their look on any site, are off unless turned on in Settings, as with uBlock Origin's "Ignore generic cosmetic filters": on a page that builds thousands of elements they added about half again to its time. Off, a blocked ad can leave an empty space where the site's own rules don't hide it.

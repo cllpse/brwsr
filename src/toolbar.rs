@@ -79,7 +79,7 @@ pub enum Icon {
     NoFavicon,
     /// A mask, before the tabs of an incognito window.
     Incognito,
-    /// Dark pages (see `dark.rs`).
+    /// Force dark mode for the site (see `dark.rs`).
     DarkPages,
     /// Ad blocking on for the site in front, and off.
     AdBlock,

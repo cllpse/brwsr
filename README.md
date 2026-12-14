@@ -26,7 +26,7 @@
 - **Ad and tracker blocking**, built in: uBlock Origin's default lists, through Brave's adblock-rust. Ads on other sites get no cookies, so they can't follow you from site to site, and every site is told you don't want your data sold or shared (Global Privacy Control).
 - **Tooltips**: a page's tooltip shows by the pointer, as a link or button describes itself on hover.
 - **Sleeping tabs**: a tab you haven't looked at for 30 minutes gives up its memory and processes, and loads again when you come back to it. Restored tabs load when first shown.
-- **Dark pages**: pages without a dark look of their own can be darkened while the theme is dark, or by a toolbar button or key.
+- **Force dark mode**: under a dark theme, a toolbar button or key forces dark mode on pages that have no dark look of their own, per site, and remembers the choice for the site.
 - **Clean addresses**: the Smart Search field leaves tracking parameters (`utm_source`, `gclid`, `fbclid` and the like) out of a page's address, so copying it copies a clean link.
 - **Proton Pass**, for password autofill, off until you turn it on in Settings: then installed from the Chrome Web Store and kept up to date. Sign in from its icon in a login field.
 - **History, bookmarks and downloads**, at `brwsr://history`, `brwsr://bookmarks` and `brwsr://downloads`. Downloads save to `~/Downloads` without asking; clicking one shows it in the file manager. The toolbar's downloads button turns blue for a download you haven't seen on that page yet.
@@ -94,7 +94,7 @@ Besides the pages you open, brwsr connects to:
 - **Clean addresses** (on by default).
 - **New tab**: nothing (the field, to type in), the search engine, the sites you visit most, or an address.
 - **Sleep tabs** (on by default), and **Load tabs when shown** (on by default) for restored tabs.
-- **Pages**: tooltips (on by default); dark pages while the theme is dark (off by default), and its toolbar button (hidden by default) with its key; smooth scrolling (on by default) and no autoplay (on by default: nothing plays before you click in the page), on restart.
+- **Pages**: tooltips (on by default); forced dark pages, per site, while the theme is dark (off by default for every site), and its toolbar button (hidden by default, and shown only under a dark theme) with its key; smooth scrolling (on by default) and no autoplay (on by default: nothing plays before you click in the page), on restart.
 - **Keys**: each of the shortcuts below but Esc can be changed, given none, or set back.
 - **Zoom**: the size pages open at: 100%, 110%, 125%, 150% (the default) or 200%. It takes effect when brwsr starts again.
 - **Continue where you left off** (off by default): opens the tabs that were open when brwsr last closed as it starts. Off, Ctrl+Shift+T opens them, as in Chrome.
@@ -130,7 +130,7 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 | Alt+Left, Alt+Right, or the mouse's side buttons | Back, forward |
 | Ctrl+D | Bookmark the page |
 | Ctrl+0 | Zoom back to the default (150% unless set) |
-| None until set | Dark pages on or off |
+| None until set | Force dark mode on or off for this site (dark themes only) |
 | F11 | Fullscreen |
 | Ctrl+Shift+I, F12 | Developer tools: DevTools for the page, in a tab after it; again, to close them |
 | Esc | Leave a page's fullscreen |

@@ -740,8 +740,9 @@ impl Render for BrowserWindow {
             .on_action(forward::<ResetZoom>(browser, |b, _, cx| {
                 b.with_active_view(cx, WebView::reset_zoom)
             }))
-            .on_action(forward::<ToggleDarkPages>(browser, |_, _, cx| {
-                crate::dark::toggle();
+            .on_action(forward::<ToggleDarkPages>(browser, |b, _, cx| {
+                let host = b.active_host(cx);
+                crate::dark::toggle_for_host(host.as_deref());
                 cx.notify();
             }))
             .on_action(forward::<NextTab>(browser, |b, window, cx| {
@@ -1139,6 +1140,16 @@ impl Browser {
 
     fn active_view(&self) -> Option<&Entity<WebView>> {
         self.tabs.get(self.active)?.view.as_ref()
+    }
+
+    /// The host of the tab in front's page, where it is a web site's:
+    /// the site per-site choices (dark pages) are saved for.
+    fn active_host(&self, cx: &App) -> Option<String> {
+        let url = self.tabs.get(self.active)?.url(cx)?;
+        Url::parse(&url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .and_then(|url| url.host_str().map(str::to_string))
     }
 
     /// Keeps the display awake while the tab in front plays a video. Called
@@ -3289,7 +3300,8 @@ impl Render for Browser {
         };
         let full = !small_mode || self.toolbar_hovered || self.address_focused(window, cx);
         self.small = false;
-        let shown = Shown::read();
+        let active_host = self.active_host(cx);
+        let shown = Shown::read(active_host.as_deref());
         let (left, right) = (shown.left(), shown.right());
         // Inactive tabs share what the active tab leaves of the middle pill.
         let widest = toolbar_width(window.viewport_size().width / px(1.), floats);
@@ -3505,9 +3517,10 @@ impl Render for Browser {
                         })
                         .when(shown.dark_pages, |this| {
                             let tint = shown.dark.then_some(look.accent);
+                            let host = active_host.clone();
                             this.child(toolbar::tinted_icon_button("dark-pages", Icon::DarkPages, true, tint, &look).on_click(
-                                cx.listener(|_, _, _, cx| {
-                                    crate::dark::toggle();
+                                cx.listener(move |_, _, _, cx| {
+                                    crate::dark::toggle_for_host(host.as_deref());
                                     cx.notify();
                                 }),
                             ))
@@ -3682,7 +3695,8 @@ struct Shown {
     close_tab: bool,
     bookmark_tab: bool,
     new_tab: bool,
-    /// Dark pages' button, and whether they're on.
+    /// Force dark mode's button (dark themes only), and whether
+    /// dark mode is forced on the site in front.
     dark_pages: bool,
     dark: bool,
     /// Ad blocking's button for the site in front, where blocking is on.
@@ -3698,7 +3712,7 @@ struct Shown {
 }
 
 impl Shown {
-    fn read() -> Self {
+    fn read(active_host: Option<&str>) -> Self {
         let incognito = crate::incognito::on();
         let settings = settings::lock();
         let downloads = downloads::lock();
@@ -3709,8 +3723,10 @@ impl Shown {
             close_tab: settings.shown(Button::CloseTab),
             bookmark_tab: settings.shown(Button::BookmarkTab),
             new_tab: settings.shown(Button::NewTab),
-            dark_pages: settings.shown(Button::DarkPages),
-            dark: crate::dark::on(),
+            // Shown only under a dark theme, where forcing dark
+            // mode is available (see dark.rs).
+            dark_pages: settings.shown(Button::DarkPages) && crate::dark::available(),
+            dark: crate::dark::on_for_host(active_host),
             ad_block_site: settings.shown(Button::AdBlockSite) && settings.is_on(Toggle::AdBlock),
             downloads: settings.shown(Button::Downloads) && !downloads.is_empty(),
             new_download: downloads.unseen(),

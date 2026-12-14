@@ -200,7 +200,7 @@ pub fn set_color_scheme(dark: Option<bool>) {
         crate::cef_app::post_to_ui_thread(|| {
             BROWSERS.with_borrow(|browsers| browsers.iter().for_each(emulate_color_scheme));
         });
-        // Dark pages follow a dark theme (see dark.rs).
+        // Forced dark mode follows a dark theme (see dark.rs).
         crate::dark::follow_settings();
     }
 }
@@ -210,27 +210,29 @@ pub fn theme_is_dark() -> bool {
     COLOR_SCHEME.load(Ordering::SeqCst) == 2
 }
 
-/// Whether pages without a dark look are darkened (see dark.rs).
-static AUTO_DARK: AtomicBool = AtomicBool::new(false);
-
-pub fn auto_dark() -> bool {
-    AUTO_DARK.load(Ordering::SeqCst)
+/// Darkens pages without a dark look of their own, or stops, in every
+/// tab, as each tab's site now says (see `dark.rs`).
+pub fn apply_auto_dark() {
+    crate::cef_app::post_to_ui_thread(|| {
+        BROWSERS.with_borrow(|browsers| browsers.iter().for_each(emulate_auto_dark));
+    });
 }
 
-/// Darkens pages without a dark look of their own, or stops, in every tab.
-pub fn set_auto_dark(on: bool) {
-    if AUTO_DARK.swap(on, Ordering::SeqCst) != on {
-        crate::cef_app::post_to_ui_thread(|| {
-            BROWSERS.with_borrow(|browsers| browsers.iter().for_each(emulate_auto_dark));
-        });
-    }
-}
-
-/// Has `browser`'s pages darkened as `AUTO_DARK` says. On CEF's thread.
+/// Has `browser`'s pages darkened as its site says, or stopped. On
+/// CEF's thread.
 fn emulate_auto_dark(browser: &Browser) {
+    let on = browser.main_frame().is_some_and(|frame| {
+        let url = CefString::from(&frame.url()).to_string();
+        crate::dark::on_for_host(host_of(&url).as_deref())
+    });
+    emulate_auto_dark_for(browser, on);
+}
+
+/// Has `browser`'s pages darkened (`on`), or stopped, with no time
+/// spent looking up its site. On CEF's thread.
+fn emulate_auto_dark_for(browser: &Browser, on: bool) {
     let message = format!(
-        r#"{{"id":2,"method":"Emulation.setAutoDarkModeOverride","params":{{"enabled":{}}}}}"#,
-        AUTO_DARK.load(Ordering::SeqCst)
+        r#"{{"id":2,"method":"Emulation.setAutoDarkModeOverride","params":{{"enabled":{on}}}}}"#
     );
     if let Some(host) = browser.host() {
         host.send_dev_tools_message(Some(message.as_bytes()));
@@ -486,7 +488,13 @@ wrap_display_handler! {
             frame: Option<&mut Frame>,
             url: Option<&CefString>,
         ) {
-            if frame.is_some_and(|frame| frame.is_main() != 0) {
+            if let Some(frame) = frame && frame.is_main() != 0 {
+                // A new site: its dark pages choice applies, not the
+                // last site's (see dark.rs).
+                if let Some(browser) = _browser.as_deref() {
+                    let url = url.map(|url| url.to_string()).unwrap_or_default();
+                    emulate_auto_dark_for(browser, crate::dark::on_for_host(host_of(&url).as_deref()));
+                }
                 let url = url.map(|url| url.to_string()).unwrap_or_default();
                 self.handlers.update(move |state| {
                     // A different site: its favicon (if any) is announced
@@ -644,6 +652,11 @@ wrap_load_handler! {
                 scripts.add(crate::audio::load_script(frame, &url));
                 scripts.add(crate::video::load_script(frame, &url));
                 if main {
+                    // Its site's dark pages choice, as the override
+                    // lasts across navigations (see dark.rs).
+                    if let Some(browser) = browser.as_deref() {
+                        emulate_auto_dark_for(browser, crate::dark::on_for_host(host_of(&url).as_deref()));
+                    }
                     self.handlers.shared.loaded.store(true, Ordering::Relaxed);
                     let dodge = DODGE.lock().ok().and_then(|dodge| *dodge);
                     scripts.add(dodge.and_then(|band| dodge_script(&url, Some(band))));
@@ -775,9 +788,7 @@ wrap_life_span_handler! {
             OPEN_BROWSERS.fetch_add(1, Ordering::SeqCst);
             if let Some(browser) = browser {
                 emulate_color_scheme(browser);
-                if auto_dark() {
-                    emulate_auto_dark(browser);
-                }
+                emulate_auto_dark(browser);
                 BROWSERS.with_borrow_mut(|browsers| browsers.push(browser.clone()));
                 let id = self.handlers.id;
                 POPUPS.with_borrow_mut(|popups| popups.retain(|_, popup| *popup != id));
