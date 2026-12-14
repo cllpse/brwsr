@@ -2055,6 +2055,25 @@ fn locate_foreign_surface(surface_id: u32) -> Option<ForeignSurface> {
     FOREIGN_SURFACE.get().and_then(|locate| locate(surface_id))
 }
 
+/// The window whose activation follows `surface`'s keyboard focus: its
+/// own window, or the parent a foreign surface (a Chromium page above
+/// it) was located to. Keyboard focus follows clicks into embedded
+/// pages, so the parent's surface never sees Enter for them and the
+/// window read as inactive however it was focused.
+fn keyboard_activation_window(
+    state: &WaylandClientState,
+    surface: &wl_surface::WlSurface,
+) -> Option<WaylandWindowStatePtr> {
+    state
+        .windows
+        .get(&surface.id())
+        .cloned()
+        .or_else(|| {
+            locate_foreign_surface(surface.id().protocol_id())
+                .and_then(|foreign| get_window_by_protocol_id(state, foreign.parent_surface_id))
+        })
+}
+
 fn get_window_by_protocol_id(
     state: &WaylandClientState,
     surface_id: u32,
@@ -2438,14 +2457,20 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
             wl_keyboard::Event::Enter { surface, .. } => {
                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
                 state.enter_token = Some(());
+                // Activation follows foreign surfaces too, but keyboard
+                // routing stays with the window's own surface above.
+                let activation_window = state
+                    .keyboard_focused_window
+                    .clone()
+                    .or_else(|| keyboard_activation_window(&state, &surface));
 
-                if let Some(window) = state.keyboard_focused_window.clone() {
+                if let Some(window) = activation_window {
                     drop(state);
                     window.set_focused(true);
                 }
             }
             wl_keyboard::Event::Leave { surface, .. } => {
-                let keyboard_focused_window = get_window(&mut state, &surface.id());
+                let keyboard_focused_window = keyboard_activation_window(&state, &surface);
                 state.keyboard_focused_window = None;
                 state.enter_token.take();
                 // Prevent keyboard events from repeating after opening e.g. a file chooser and closing it quickly

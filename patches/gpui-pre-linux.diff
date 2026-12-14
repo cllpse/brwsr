@@ -1,6 +1,6 @@
 diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/gpui_linux.rs patches/gpui-pre-linux/src/gpui_linux.rs
 --- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/gpui_linux.rs	2006-07-24 03:21:28.000000000 +0200
-+++ patches/gpui-pre-linux/src/gpui_linux.rs	2026-12-14 11:04:49.827083040 +0100
++++ patches/gpui-pre-linux/src/gpui_linux.rs	2026-12-14 11:36:56.834673289 +0100
 @@ -2,3 +2,5 @@
  mod linux;
  
@@ -9,7 +9,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/gpui_linux.rs patc
 +pub use linux::{ForeignSurface, ForeignSurfaceKind, set_foreign_surface_locator};
 diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/client.rs patches/gpui-pre-linux/src/linux/wayland/client.rs
 --- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/client.rs	2006-07-24 03:21:28.000000000 +0200
-+++ patches/gpui-pre-linux/src/linux/wayland/client.rs	2026-12-14 11:13:38.275564064 +0100
++++ patches/gpui-pre-linux/src/linux/wayland/client.rs	2026-12-14 20:55:59.939791003 +0100
 @@ -2,22 +2,26 @@
      cell::{RefCell, RefMut},
      hash::Hash,
@@ -452,7 +452,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
  delegate_noop!(WaylandClientStatePtr: ignore zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1);
  delegate_noop!(WaylandClientStatePtr: ignore wl_shm::WlShm);
  delegate_noop!(WaylandClientStatePtr: ignore wl_shm_pool::WlShmPool);
-@@ -1732,6 +2026,66 @@
+@@ -1732,6 +2026,85 @@
      state.windows.get(surface_id).cloned()
  }
  
@@ -483,6 +483,25 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
 +
 +fn locate_foreign_surface(surface_id: u32) -> Option<ForeignSurface> {
 +    FOREIGN_SURFACE.get().and_then(|locate| locate(surface_id))
++}
++
++/// The window whose activation follows `surface`'s keyboard focus: its
++/// own window, or the parent a foreign surface (a Chromium page above
++/// it) was located to. Keyboard focus follows clicks into embedded
++/// pages, so the parent's surface never sees Enter for them and the
++/// window read as inactive however it was focused.
++fn keyboard_activation_window(
++    state: &WaylandClientState,
++    surface: &wl_surface::WlSurface,
++) -> Option<WaylandWindowStatePtr> {
++    state
++        .windows
++        .get(&surface.id())
++        .cloned()
++        .or_else(|| {
++            locate_foreign_surface(surface.id().protocol_id())
++                .and_then(|foreign| get_window_by_protocol_id(state, foreign.parent_surface_id))
++        })
 +}
 +
 +fn get_window_by_protocol_id(
@@ -519,7 +538,30 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
  impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {
      fn event(
          this: &mut Self,
-@@ -2398,70 +2752,117 @@
+@@ -2084,14 +2457,20 @@
+             wl_keyboard::Event::Enter { surface, .. } => {
+                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
+                 state.enter_token = Some(());
++                // Activation follows foreign surfaces too, but keyboard
++                // routing stays with the window's own surface above.
++                let activation_window = state
++                    .keyboard_focused_window
++                    .clone()
++                    .or_else(|| keyboard_activation_window(&state, &surface));
+ 
+-                if let Some(window) = state.keyboard_focused_window.clone() {
++                if let Some(window) = activation_window {
+                     drop(state);
+                     window.set_focused(true);
+                 }
+             }
+             wl_keyboard::Event::Leave { surface, .. } => {
+-                let keyboard_focused_window = get_window(&mut state, &surface.id());
++                let keyboard_focused_window = keyboard_activation_window(&state, &surface);
+                 state.keyboard_focused_window = None;
+                 state.enter_token.take();
+                 // Prevent keyboard events from repeating after opening e.g. a file chooser and closing it quickly
+@@ -2398,70 +2777,117 @@
                  surface_y,
                  ..
              } => {
@@ -640,14 +682,14 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
 +            wl_pointer::Event::Leave { surface, .. } => {
 +                if state.mouse_focused_window.is_none() {
 +                    return;
-                 }
++                }
 +                let matches_current = match state.foreign_surface {
 +                    Some((surface_id, _)) => surface.id().protocol_id() == surface_id,
 +                    None => get_window(&mut state, &surface.id()).is_some(),
 +                };
 +                if !matches_current {
 +                    return;
-+                }
+                 }
 +                state.foreign_surface = None;
 +                state.deferred_page_motion = None;
 +                state.last_page_motion = None;
@@ -684,7 +726,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
                      if window.is_blocked() {
                          let default_style = CursorStyle::Arrow;
                          if state.cursor_style != Some(default_style) {
-@@ -2494,14 +2895,60 @@
+@@ -2494,14 +2920,60 @@
                      {
                          state.enter_token = None;
                      }
@@ -752,7 +794,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
              }
              wl_pointer::Event::Button {
                  serial,
-@@ -2509,6 +2956,21 @@
+@@ -2509,6 +2981,21 @@
                  state: WEnum::Value(button_state),
                  ..
              } => {
@@ -774,7 +816,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
                  // Record presses only. Requests referencing this serial (popup grabs,
                  // interactive moves) are declined when given a release serial.
                  if button_state == wl_pointer::ButtonState::Pressed {
-@@ -2522,11 +2984,6 @@
+@@ -2522,11 +3009,6 @@
                          focused_surface,
                      );
                  }
@@ -786,7 +828,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
                  match button_state {
                      wl_pointer::ButtonState::Pressed => {
                          if let Some(window) = state.keyboard_focused_window.clone() {
-@@ -2698,18 +3155,19 @@
+@@ -2698,18 +3180,19 @@
                      state.scroll_event_received = false;
                      let continuous = state.continuous_scroll_delta.take();
                      let discrete = state.discrete_scroll_delta.take();
@@ -818,7 +860,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
                      } else if let Some(discrete) = discrete
                          && let Some(window) = state.mouse_focused_window.clone()
                      {
-@@ -2722,8 +3180,22 @@
+@@ -2722,8 +3205,22 @@
                          });
                          drop(state);
                          window.handle_input(input);
@@ -841,7 +883,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
              }
              _ => {}
          }
-@@ -3011,6 +3483,96 @@
+@@ -3011,6 +3508,96 @@
      ]);
  }
  
@@ -938,7 +980,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clie
  impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
      fn event(
          this: &mut Self,
-@@ -3451,4 +4013,18 @@
+@@ -3451,4 +4038,18 @@
              &[(10, 20, 1, 18)]
          );
      }
@@ -1059,7 +1101,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland/clip
              return Some(cached);
 diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland.rs patches/gpui-pre-linux/src/linux/wayland.rs
 --- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland.rs	2006-07-24 03:21:28.000000000 +0200
-+++ patches/gpui-pre-linux/src/linux/wayland.rs	2026-12-14 11:12:16.435019037 +0100
++++ patches/gpui-pre-linux/src/linux/wayland.rs	2026-12-14 11:36:56.834966638 +0100
 @@ -10,6 +10,7 @@
  pub mod layer_shell;
  
@@ -1070,7 +1112,7 @@ diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux/wayland.rs p
  
 diff -ruN ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux.rs patches/gpui-pre-linux/src/linux.rs
 --- ~/.cargo/registry/src/…/gpui-pre-linux-0.3.15/src/linux.rs	2006-07-24 03:21:28.000000000 +0200
-+++ patches/gpui-pre-linux/src/linux.rs	2026-12-14 11:12:16.515019570 +0100
++++ patches/gpui-pre-linux/src/linux.rs	2026-12-14 11:36:56.834915152 +0100
 @@ -25,6 +25,8 @@
  pub(crate) use text_system::*;
  #[cfg(feature = "wayland")]
