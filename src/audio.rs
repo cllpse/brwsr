@@ -1,4 +1,7 @@
-//! Which tabs are playing sound, for the speaker on inactive tabs.
+//! Which tabs are playing sound, for the speaker on inactive tabs (and
+//! which show a playing video, for the window's idle inhibitor: see
+//! `video.rs` for Blink's rule). One script watches both, so a frame
+//! does not patch `play()`, listen, and poll twice.
 //!
 //! CEF doesn't say whether a browser is audible, as Chrome's tab strip
 //! knows (its `CefAudioHandler` takes the sound over and mutes it). So a
@@ -17,6 +20,7 @@
 //! [`LINGER`] of silence when it stops, so the speaker doesn't flicker
 //! between sounds (Chrome waits about as long). A tab is audible while any
 //! of its frames is. A frame that loads a new document starts silent.
+//! Its report carries `video` too (see `video.rs`).
 
 use cef::*;
 use std::collections::HashSet;
@@ -34,8 +38,9 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, linger) => {
   window[key] = true;
   const send = console.debug.bind(console);
   const media = new Set();
+  const videos = new Set();
   const analysers = new Map();
-  let reported = false, quietSince = 0, timer = 0;
+  let reported = false, videoReported = false, quietSince = 0, timer = 0;
 
   const hasAudio = (m) => m.srcObject
     ? (m.srcObject.getAudioTracks?.() ?? []).some((t) => t.enabled && t.readyState === 'live')
@@ -51,13 +56,39 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, linger) => {
     return false;
   };
 
+  // Whether each video was last seen over 75% in view and over a fifth
+  // of the viewport (Blink's wake-lock rule, see video.rs).
+  const big = new WeakMap();
+  const seen = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      const root = e.rootBounds ?? { width: screen.width, height: screen.height };
+      const area = e.intersectionRect.width * e.intersectionRect.height;
+      big.set(e.target, e.intersectionRatio > 0.75 && area > 0.2 * root.width * root.height);
+    }
+    soon();
+  }, { threshold: [0, 0.25, 0.5, 0.75, 1] });
+  // A video wholly in view stays at the same ratio as it or the viewport
+  // changes size (fullscreen, a smaller player, a resized window), so no
+  // threshold is crossed: observing it again reports it afresh.
+  const measure = (v) => { seen.unobserve(v); seen.observe(v); };
+  const sized = new ResizeObserver((entries) => { for (const e of entries) measure(e.target); });
+  addEventListener('resize', () => videos.forEach(measure));
+
   const check = () => {
     timer = 0;
-    let audible = false, busy = false;
+    let audible = false, counts = false, busy = false;
     for (const m of media) {
       if (m.paused || m.ended) { if (!m.isConnected) media.delete(m); continue; }
       busy = true;
       if (playing(m) && hasAudio(m)) audible = true;
+    }
+    for (const v of videos) {
+      if (v.paused || v.ended) {
+        if (!v.isConnected) { videos.delete(v); seen.unobserve(v); sized.unobserve(v); }
+        continue;
+      }
+      busy = true;
+      if ((playing(v) && hasAudio(v)) || big.get(v)) counts = true;
     }
     for (const [context, analyser] of analysers) {
       if (context.state === 'closed') { analysers.delete(context); continue; }
@@ -68,9 +99,10 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, linger) => {
     if (audible) quietSince = 0;
     else if (reported && !quietSince) quietSince = now;
     const report = audible || (reported && now - quietSince < linger);
-    if (report !== reported) {
+    if (report !== reported || counts !== videoReported) {
       reported = report;
-      send(marker + JSON.stringify({ frame, audible: report }));
+      videoReported = counts;
+      send(marker + JSON.stringify({ frame, audible: report, video: counts }));
     }
     // Keep looking while something plays or the speaker lingers: audio is
     // decoded, and Web Audio heard, only after playing starts.
@@ -78,9 +110,18 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, linger) => {
   };
   const soon = () => { if (!timer) timer = setTimeout(check, 50); };
 
+  const add = (m) => {
+    media.add(m);
+    if (m instanceof HTMLVideoElement && !videos.has(m)) {
+      videos.add(m);
+      seen.observe(m);
+      sized.observe(m);
+    }
+    soon();
+  };
   // Elements in the document, as their events pass by.
   const watch = (event) => {
-    if (event.target instanceof HTMLMediaElement) { media.add(event.target); soon(); }
+    if (event.target instanceof HTMLMediaElement) add(event.target);
   };
   for (const type of ['play', 'playing', 'pause', 'ended', 'volumechange', 'emptied']) {
     document.addEventListener(type, watch, true);
@@ -88,8 +129,7 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, linger) => {
   // Elements that never join it (new Audio()).
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function (...args) {
-    media.add(this);
-    soon();
+    add(this);
     return play.apply(this, args);
   };
   // What's connected to a context's speakers.
@@ -115,10 +155,11 @@ const PAGE_SCRIPT: &str = r#"(marker, frame, linger) => {
     };
   }
   addEventListener('pagehide', () => {
-    if (reported) send(marker + JSON.stringify({ frame, audible: false }));
+    if (reported || videoReported) send(marker + JSON.stringify({ frame, audible: false, video: false }));
     reported = false;
+    videoReported = false;
   });
-}"#;
+"#;
 
 /// The script that watches for sound in the document `frame` started
 /// loading, at `url`. For `client::LoadScripts`.

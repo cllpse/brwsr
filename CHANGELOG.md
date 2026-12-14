@@ -4,6 +4,8 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 ## Unreleased
 
+- **Faster suggestions and startup.** The smart search field no longer refolds all of history on every keystroke, favicons load and save off the main thread, the theme is read off it too, and history, ad blocking and the toolbar do less work per frame and per request: the toolbar may show GPUI Kit's default colors for a moment at startup, until the theme lands.
+
 - **Force dark mode, per site.** The Dark pages button forces dark mode on the site in front, and is shown only under a dark theme: it starts off, remembers its choice for that site across quits, and a different site's tab is unaffected until forced there.
 
 ## 0.16.11 (14 December 2026)

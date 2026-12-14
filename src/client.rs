@@ -650,7 +650,6 @@ wrap_load_handler! {
                 scripts.add(crate::adblock::load_script(frame, &url));
                 scripts.add(crate::privacy::load_script());
                 scripts.add(crate::audio::load_script(frame, &url));
-                scripts.add(crate::video::load_script(frame, &url));
                 if main {
                     // Its site's dark pages choice, as the override
                     // lasts across navigations (see dark.rs).
