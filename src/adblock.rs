@@ -119,6 +119,14 @@ const MARKER: &str = "\u{1}brwsr-adblock:";
 /// The engine in use; replaced whole when the lists change.
 static ENGINE: RwLock<Option<Arc<Blocker>>> = RwLock::new(None);
 
+/// Bumped as engines install: cosmetic rules cached per engine
+/// (see `cached_rules`) rebuild when it moves.
+static ENGINE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn engine_generation() -> u64 {
+    ENGINE_GENERATION.load(Ordering::Relaxed)
+}
+
 /// An engine, and the selectors of its generic hiding rules that aren't
 /// by class or id, which it gives every site that doesn't exempt itself
 /// (`UrlSpecificResources::hide_selectors`) and which are left out unless
@@ -199,6 +207,7 @@ fn install(engine: Engine) {
     if let Ok(mut slot) = ENGINE.write() {
         *slot = Some(blocker);
     }
+    ENGINE_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
 /// `$XDG_CACHE_HOME/brwsr/adblock`, or `~/.cache/brwsr/adblock`.
@@ -770,6 +779,52 @@ fn skipped(page: &str) -> bool {
     })
 }
 
+/// What the lists say to do on a page, built once per address (see
+/// `cached_rules`).
+struct CachedRules {
+    css: String,
+    actions: Vec<[String; 3]>,
+    generic: bool,
+    exceptions: HashSet<String>,
+    injected: String,
+}
+
+/// How many addresses' rules are kept; forgotten all at once beyond.
+const RULES_KEPT: usize = 256;
+
+thread_local! {
+    /// Cosmetic rules by address, engine, and settings generation:
+    /// a tab's many frames (and tabs on one site) share a site's rules,
+    /// and working them out per frame took the lookup and the string
+    /// building each time.
+    static RULES: RefCell<HashMap<(String, u64, u64), Rc<CachedRules>>> = RefCell::new(HashMap::new());
+}
+
+/// `url`'s cosmetic rules from `engine`, built if this engine and
+/// settings have not built them for it.
+fn cached_rules(engine: &Blocker, url: &str) -> Rc<CachedRules> {
+    let key = (url.to_string(), engine_generation(), settings::generation());
+    let hit = RULES.with_borrow(|rules| rules.get(&key).cloned());
+    if let Some(rules) = hit {
+        return rules;
+    }
+    let (mut resources, generic) = resources(engine, url, settings::live(Toggle::GenericHiding));
+    let (css, actions) = page_rules(&resources);
+    let rules = Rc::new(CachedRules {
+        css,
+        actions,
+        generic,
+        exceptions: std::mem::take(&mut resources.exceptions),
+        injected: resources.injected_script,
+    });
+    RULES.with_borrow_mut(|cache| {
+        if cache.len() >= RULES_KEPT {
+            cache.clear();
+        }
+        cache.insert(key, rules.clone());
+    });
+    rules
+}
 
 /// What the lists say to do on `url`, and whether to look for what their
 /// generic rules name by class or id there: only with `generic_hiding`, and
@@ -798,20 +853,20 @@ pub fn load_script(frame: &mut Frame, url: &str) -> Option<String> {
     if skipped(&page) {
         return None;
     }
-    let (resources, generic) = resources(&engine, url, settings::live(Toggle::GenericHiding));
-    let (css, actions) = page_rules(&resources);
-    let mut script = resources.injected_script;
-    if !css.is_empty() || !actions.is_empty() || generic {
+    let rules = cached_rules(&engine, url);
+    let mut script = rules.injected.clone();
+    if !rules.css.is_empty() || !rules.actions.is_empty() || rules.generic {
         let id = string(&frame.identifier());
-        if generic {
-            let _ = keep_exceptions(&id, resources.exceptions);
+        if rules.generic {
+            let _ = keep_exceptions(&id, rules.exceptions.clone());
         }
+        let generic = rules.generic;
         script += &format!(
             "\n({PAGE_SCRIPT})({}, {}, {}, {generic}, {});\n",
             json(MARKER),
             json(id),
-            json(&actions),
-            json(&css),
+            json(&rules.actions),
+            json(&rules.css),
         );
     }
     (!script.is_empty()).then_some(script)
