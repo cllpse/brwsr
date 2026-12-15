@@ -41,3 +41,22 @@ The last column compares brwsr with Chrome, as the README's does: a green ↑ wh
 <sub><sup><b>1</b></sup> Chrome's power with audio was 7.5 W the day before; something else in Chrome was busy this round.</sub>
 
 <sub><sup><b>2</b></sup> brwsr blocks ads on them; Chrome ran without an ad blocker. The CPU and power once loaded swing widely between rounds in every browser, and aren't listed.</sub>
+
+## brwsr 0.16.12, the toolbar above the page against on top of it
+
+With `bench/suite.py --only brwsr` and `--only brwsr-floating` on 15 December 2026, on the same machine: brwsr 0.16.12 alone, without Chrome, one round each, one Speedometer run each. The first has the toolbar above the page (the default), the second displayed on top of it at the bottom, always shown. Against the table above, the first is within a round's noise everywhere; the 20 sites' memory is higher, but real sites change from day to day and between rounds.
+
+| Metric | Toolbar above the page | On top, at the bottom | Difference |
+|---|---|---|---|
+| Startup: window, page loaded | 0.25 s, 0.29 s | 0.25 s, 0.27 s | none |
+| Startup: memory | 183 MB | 179 MB | none |
+| Startup: graphics memory | 443 MB | 634 MB | 191 MB more on top: the toolbar's overlay buffers |
+| Scroll: frame rate, frame time 95th percentile | 165, 6.2 ms | 165, 6.2 ms | none |
+| Scroll: CPU, GPU busy, power | 17%, 32%, 14.1 W | 18%, 34%, 14.5 W | a little more on top: the compositor draws one more surface |
+| WebGL: frame rate, frame time 99th percentile | 165, 6.2 ms | 160, 12.1 ms | one frame in a hundred took two refreshes on top; one round, so it may be a single stall |
+| 4K video: frames, dropped, power | 60, 0, 11.6 W | 60, 0, 11.8 W | none |
+| Audio: CPU, power | 3.2%, 6.5 W | 3.3%, 6.5 W | none |
+| 40 tabs: load time, CPU after, memory | 0.8 s, 4.3%, 1131 MB | 0.8 s, 4.1%, 1136 MB | none |
+| 20 sites: load time, memory | 5.9 s, 2832 MB | 5.4 s, 2607 MB | within real sites' swing |
+| Speedometer 3.1 | 25.7 | 26.1 | none |
+| MotionMark 1.3.1 | 1527 ± 6% | 1568 ± 9% | none |
