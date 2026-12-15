@@ -531,6 +531,22 @@ struct PageEntry {
     url: Rc<str>,
     page: Option<Rc<Page>>,
     skipped: bool,
+    /// The settings' generation `skipped` was worked out at: the site's
+    /// ad block button changes it and reloads the same address, whose
+    /// requests must not keep the old mark.
+    generation: u64,
+}
+
+/// A tab's cached page, if still good: the tab's main frame still shows
+/// it (`shows`) and the settings haven't changed since.
+fn cached_page(
+    pages: &HashMap<i32, PageEntry>,
+    id: i32,
+    generation: u64,
+    shows: impl FnOnce(&str) -> bool,
+) -> Option<(Rc<str>, Option<Rc<Page>>, bool)> {
+    let entry = pages.get(&id)?;
+    (entry.generation == generation && shows(&entry.url)).then(|| (entry.url.clone(), entry.page.clone(), entry.skipped))
 }
 
 /// How many tabs' pages are kept; forgotten all at once beyond.
@@ -548,12 +564,13 @@ fn cef_str_eq(value: &CefStringUserfree, text: &str) -> bool {
 /// tab's main frame still shows that page.
 fn page_for(browser: Option<&mut Browser>, initiator: Option<&CefString>) -> (Rc<str>, Option<Rc<Page>>, bool) {
     let browser_id = browser.as_deref().map(|browser| browser.identifier());
+    // Read before the settings are: a change meanwhile leaves the entry
+    // older than the settings, so it's worked out again next time.
+    let generation = settings::generation();
     if let Some(id) = browser_id {
         let hit = PAGES.with_borrow(|pages| {
-            pages.get(&id).and_then(|entry| {
-                browser.as_deref()?.main_frame().is_some_and(|frame| cef_str_eq(&frame.url(), &entry.url)).then(|| {
-                    (entry.url.clone(), entry.page.clone(), entry.skipped)
-                })
+            cached_page(pages, id, generation, |url| {
+                browser.as_deref().and_then(|browser| browser.main_frame()).is_some_and(|frame| cef_str_eq(&frame.url(), url))
             })
         });
         if let Some(hit) = hit {
@@ -574,7 +591,7 @@ fn page_for(browser: Option<&mut Browser>, initiator: Option<&CefString>) -> (Rc
             if pages.len() >= PAGES_KEPT {
                 pages.clear();
             }
-            pages.insert(id, PageEntry { url: url.clone(), page: page.clone(), skipped });
+            pages.insert(id, PageEntry { url: url.clone(), page: page.clone(), skipped, generation });
         });
     }
     (url, page, skipped)
@@ -951,6 +968,23 @@ mod tests {
         let mut set = FilterSet::new(false);
         set.add_filter_list(rules.into(), ParseOptions::default());
         Engine::new_with_filter_set(set)
+    }
+
+    #[test]
+    fn a_settings_change_drops_the_cached_page() {
+        use super::{PageEntry, cached_page};
+        use std::{collections::HashMap, rc::Rc};
+        let url: Rc<str> = "https://news.example/".into();
+        let mut pages = HashMap::new();
+        pages.insert(1, PageEntry { url: url.clone(), page: None, skipped: false, generation: 5 });
+        let shows = |shown: &str| shown == "https://news.example/";
+        assert_eq!(cached_page(&pages, 1, 5, shows).map(|(_, _, skipped)| skipped), Some(false));
+        // The site's button turned blocking off and reloaded the same
+        // address: its requests work the mark out again.
+        assert!(cached_page(&pages, 1, 6, shows).is_none());
+        // Another page in the tab, or another tab.
+        assert!(cached_page(&pages, 1, 5, |shown| shown == "https://other.example/").is_none());
+        assert!(cached_page(&pages, 2, 5, shows).is_none());
     }
 
     #[test]

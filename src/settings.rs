@@ -448,7 +448,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// The settings' generation: bumped as they are saved or read.
 pub fn generation() -> u64 {
-    GENERATION.load(Ordering::Relaxed)
+    GENERATION.load(Ordering::Acquire)
 }
 
 /// Whether `toggle` is on, without taking the settings' lock: for CEF's IO
@@ -798,10 +798,12 @@ impl Settings {
             .into_iter()
             .filter(|&toggle| self.is_on(toggle))
             .fold(0, |bits, toggle| bits | toggle.bit());
-        GENERATION.fetch_add(1, Ordering::Relaxed);
         LIVE.store(bits, Ordering::Relaxed);
         *NO_AD_BLOCK.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = self.saved.no_ad_block.clone();
         *DARK_PAGES_SITES.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = self.saved.dark_pages_sites.clone();
+        // Last, and released: a cache that sees the new generation also
+        // sees what it publishes, rather than marking old values as new.
+        GENERATION.fetch_add(1, Ordering::Release);
     }
 
     /// Moves the toolbar; the windows follow.
