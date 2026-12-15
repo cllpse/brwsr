@@ -4,6 +4,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 ## Unreleased
 
+- A playing video keeps the display awake again, and keeps its tab from sleeping: since 0.16.12 its reports were sent but never read.
 - Scrolling on the toolbar no longer moves the page when the pointer leaves.
 - Keep keyboard shortcuts working after clicking into a page, and keep the floating toolbar visible when closing a tab in the active window.
 

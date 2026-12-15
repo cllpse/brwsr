@@ -25,35 +25,11 @@
 //! screen, which is the same size here: `RenderHandler::screen_info` leaves
 //! the screen's rectangle empty, and CEF then uses the view's.
 
-/// Starts the page script's messages on the console.
-const MARKER: &str = "\u{1}brwsr-video:";
-
-/// The script that watches is `audio.rs`'s, reporting `video` with
-/// `audible` in one message: two watchers patched `play()` and polled
-/// separately in every frame.
-/// A frame's report, if `message` is one: the frame, and whether its video
-/// counts.
-pub fn report(message: &str) -> Option<(String, bool)> {
-    let report: serde_json::Value = serde_json::from_str(message.strip_prefix(MARKER)?).ok()?;
-    Some((report["frame"].as_str()?.to_string(), report["video"].as_bool()?))
-}
+// The script that watches is `audio.rs`'s, reporting `video` with
+// `audible` in one message (`audio::report`): two watchers patched
+// `play()` and polled separately in every frame.
 
 /// The frames of one browser whose video counts, kept as the audible ones
 /// are: a tab counts while any of its frames does, and a frame loading a new
 /// document starts without.
 pub type Playing = crate::audio::Audible;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_reports() {
-        let message = format!("{MARKER}{{\"frame\":\"7-ABC\",\"video\":true}}");
-        assert_eq!(report(&message), Some(("7-ABC".into(), true)));
-        assert_eq!(report("hello"), None);
-        assert_eq!(report(&format!("{MARKER}nonsense")), None);
-        // The sound watcher's reports aren't this one's.
-        assert_eq!(report("\u{1}brwsr-audio:{\"frame\":\"7-ABC\",\"audible\":true}"), None);
-    }
-}

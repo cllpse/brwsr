@@ -528,19 +528,12 @@ wrap_display_handler! {
                 self.handlers.update(move |state| state.lift = lift);
                 return 1;
             }
-            if let Some((frame, audible)) = crate::audio::report(&message) {
+            if let Some(report) = crate::audio::report(&message) {
                 self.handlers.send(move |state| {
-                    let was = state.audible.any();
-                    state.audible.set(frame, audible);
-                    state.changed |= was != state.audible.any();
-                });
-                return 1;
-            }
-            if let Some((frame, video)) = crate::video::report(&message) {
-                self.handlers.send(move |state| {
-                    let was = state.video.any();
-                    state.video.set(frame, video);
-                    state.changed |= was != state.video.any();
+                    let was = (state.audible.any(), state.video.any());
+                    state.audible.set(report.frame.clone(), report.audible);
+                    state.video.set(report.frame, report.video);
+                    state.changed |= was != (state.audible.any(), state.video.any());
                 });
                 return 1;
             }

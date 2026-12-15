@@ -175,11 +175,24 @@ pub fn load_script(frame: &Frame, url: &str) -> Option<String> {
     ))
 }
 
-/// A frame's report, if `message` is one: the frame, and whether it's
-/// audible.
-pub fn report(message: &str) -> Option<(String, bool)> {
+/// A frame's report, if `message` is one: the frame, whether it's
+/// audible, and whether its video counts for the idle inhibitor (see
+/// `video.rs`). One message carries both, as one script watches both.
+#[derive(Debug, PartialEq)]
+pub struct Report {
+    pub frame: String,
+    pub audible: bool,
+    pub video: bool,
+}
+
+pub fn report(message: &str) -> Option<Report> {
     let report: serde_json::Value = serde_json::from_str(message.strip_prefix(MARKER)?).ok()?;
-    Some((report["frame"].as_str()?.to_string(), report["audible"].as_bool()?))
+    Some(Report {
+        frame: report["frame"].as_str()?.to_string(),
+        audible: report["audible"].as_bool()?,
+        // Left out, as by a script from before it watched video: none.
+        video: report["video"].as_bool().unwrap_or(false),
+    })
 }
 
 /// The frames of one browser that are making sound.
@@ -221,10 +234,22 @@ mod tests {
 
     #[test]
     fn reads_reports() {
-        let message = format!("{MARKER}{{\"frame\":\"7-ABC\",\"audible\":true}}");
-        assert_eq!(report(&message), Some(("7-ABC".into(), true)));
+        let message = format!("{MARKER}{{\"frame\":\"7-ABC\",\"audible\":true,\"video\":false}}");
+        assert_eq!(report(&message), Some(Report { frame: "7-ABC".into(), audible: true, video: false }));
+        // A silent video that counts comes in the same message, which the
+        // video watcher once sent under a marker of its own.
+        let message = format!("{MARKER}{{\"frame\":\"7-ABC\",\"audible\":false,\"video\":true}}");
+        assert_eq!(report(&message), Some(Report { frame: "7-ABC".into(), audible: false, video: true }));
         assert_eq!(report("hello"), None);
         assert_eq!(report(&format!("{MARKER}nonsense")), None);
+    }
+
+    #[test]
+    fn the_script_reports_video_under_this_marker() {
+        // `report` is the only reader of the script's messages: video
+        // reports sent any other way never reach the idle inhibitor.
+        assert!(PAGE_SCRIPT.contains("send(marker + JSON.stringify({ frame, audible: report, video: counts }))"));
+        assert!(PAGE_SCRIPT.contains("send(marker + JSON.stringify({ frame, audible: false, video: false }))"));
     }
 
     #[test]
