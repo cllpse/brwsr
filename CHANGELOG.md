@@ -4,20 +4,14 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 ## Unreleased
 
-- Under a dark theme, pages load on the theme's background in tabs already open when the theme changed too, not only in new ones; the color is always opaque.
-- Turning ad blocking off (or on) for a site takes effect on the reload again: since 0.16.12 the page's other requests kept the old choice until the tab left the address.
-- A playing video keeps the display awake again, and keeps its tab from sleeping: since 0.16.12 its reports were sent but never read.
+## 0.16.12 (15 December 2026)
+
+- **Force dark mode, per site.** The Dark pages button forces dark mode on the site in front, and is shown only under a dark theme: it starts off, remembers its choice for that site across quits, and a different site's tab is unaffected until forced there. The Dark pages setting no longer darkens every site by itself; it allows the button.
+- **No white flash under a dark theme.** Pages load on the theme's background, in new tabs and in open ones as the theme changes. A page that sets no background of its own shows on it too.
+- **Tabs.** Holding the right button on a tab closes the tabs to its right, not all the others; right-clicking a tab's close button still closes the others. Closing a tab in the background leaves the tab in front, and what has the focus, as they were; closing the tab in front brings the one to its right forward, as in Chrome. Tabs sleep after 30 minutes unlooked at, not 10.
+- **Focus.** Keyboard shortcuts work after clicking into a page. The floating toolbar stays when a tab closes in the active window, and comes and goes at once as the window gains or loses focus, rather than sliding.
 - Scrolling on the toolbar no longer moves the page when the pointer leaves.
-- Keep keyboard shortcuts working after clicking into a page, and keep the floating toolbar visible when closing a tab in the active window.
-
-## 0.16.12 (14 December 2026)
-
 - **Faster suggestions and startup.** The smart search field no longer refolds all of history on every keystroke, favicons load and save off the main thread, the theme is read off it too, and history, ad blocking and the toolbar do less work per frame and per request: the toolbar may show GPUI Kit's default colors for a moment at startup, until the theme lands.
-
-- **Force dark mode, per site.** The Dark pages button forces dark mode on the site in front, and is shown only under a dark theme: it starts off, remembers its choice for that site across quits, and a different site's tab is unaffected until forced there.
-
-## 0.16.11 (14 December 2026)
-
 - **Pages with many elements run faster.** The ad block lists' generic hiding rules, which name ads by their look on any site, are off unless turned on in Settings, as with uBlock Origin's "Ignore generic cosmetic filters": on a page that builds thousands of elements they added about half again to its time. Off, a blocked ad can leave an empty space where the site's own rules don't hide it.
 
 ## 0.16.10 (13 December 2026)

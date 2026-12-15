@@ -135,7 +135,7 @@ To make it the default browser, run `xdg-settings set default-web-browser brwsr.
 | Ctrl+Shift+I, F12 | Developer tools: DevTools for the page, in a tab after it; again, to close them |
 | Esc | Leave a page's fullscreen |
 
-- **Tabs**: middle-click or right-click to close, double-click to duplicate, drag to reorder (a drag starts once the pointer has moved 10 px, the desktop's drag distance, so a click that moves a little is still a click). Right-click a tab's close button, or hold the right button on a tab for a second, to close all the others. Past what fits, tabs scroll sideways with the wheel.
+- **Tabs**: middle-click or right-click to close, double-click to duplicate, drag to reorder (a drag starts once the pointer has moved 10 px, the desktop's drag distance, so a click that moves a little is still a click). Right-click a tab's close button to close all the others, or hold the right button on a tab for a second to close the tabs to its right. Closing the tab in front brings the one to its right forward. Past what fits, tabs scroll sideways with the wheel.
 - **Links**: Ctrl+click, middle-click or right-click opens a background tab after the current one; Ctrl+Shift+click opens it in front.
 - **Right-click** a text field for Undo, Redo, Cut, Copy, Paste and Select All; right-click selected text to copy it or search for it. Anywhere in a page, the menu ends with Inspect, which opens DevTools on what's under the pointer. In DevTools, right-click shows DevTools' own menus.
 - **Marks**: an asterisk on a tab you haven't looked at yet, a speaker on one playing sound.
