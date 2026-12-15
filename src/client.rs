@@ -780,6 +780,8 @@ wrap_life_span_handler! {
             OPEN_BROWSERS.fetch_add(1, Ordering::SeqCst);
             if let Some(browser) = browser {
                 emulate_color_scheme(browser);
+                // Created with it already, unless the theme changed meanwhile.
+                emulate_background(browser);
                 emulate_auto_dark(browser);
                 BROWSERS.with_borrow_mut(|browsers| browsers.push(browser.clone()));
                 let id = self.handlers.id;
@@ -1128,30 +1130,57 @@ mod client_impl {
 
 use client_impl::ClientImpl;
 
-/// Where a page sets no background: opaque white, like Chrome, and opaque,
-/// so its frames have no alpha for Hyprland to blur behind (see
-/// `cef_app.rs`). Under a dark theme the theme's bar color instead
-/// (`set_background_color`), so a page that supports dark mode does not
-/// flash white before its styles land; a browser keeps the color it was
-/// created with.
+/// Where a page sets no background under a light theme: opaque white, like
+/// Chrome. Opaque in any theme, so its frames have no alpha for Hyprland to
+/// blur behind (see `cef_app.rs`); CEF also takes only a fully opaque or
+/// fully transparent alpha.
 const BACKGROUND: u32 = 0xFFFF_FFFF;
 
-/// The background color new browsers are created with, as last set from
-/// the theme.
+/// The color under pages: white, or the theme's background under a dark
+/// theme (`set_background_color`), the same the view shows before a page's
+/// first frame. It's the color before a page paints, so a dark theme
+/// doesn't flash white on every new tab and navigation, and also the canvas
+/// of a page that sets no color of its own, which then shows its default
+/// black text on the dark color: a trade taken for the flash.
 static BACKGROUND_COLOR: AtomicU32 = AtomicU32::new(BACKGROUND);
 
-/// Sets the background color new browsers are created with.
-pub fn set_background_color(color: gpui_kit::Hsla) {
+/// Sets the color under pages: `Some` theme background under a dark
+/// theme, `None` for white. New browsers are created with it, and open
+/// ones take it at once (`emulate_background`).
+pub fn set_background_color(color: Option<gpui_kit::Hsla>) {
+    let color = color.map_or(BACKGROUND, opaque_argb);
+    if BACKGROUND_COLOR.swap(color, Ordering::Relaxed) != color {
+        crate::cef_app::post_to_ui_thread(|| {
+            BROWSERS.with_borrow(|browsers| browsers.iter().for_each(emulate_background));
+        });
+    }
+}
+
+/// `color` as CEF's ARGB, fully opaque whatever the theme's alpha.
+fn opaque_argb(color: gpui_kit::Hsla) -> u32 {
     let color = color.to_rgb();
     let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
-    BACKGROUND_COLOR.store(
-        channel(color.a) << 24 | channel(color.r) << 16 | channel(color.g) << 8 | channel(color.b),
-        Ordering::Relaxed,
-    );
+    0xFF00_0000 | channel(color.r) << 16 | channel(color.g) << 8 | channel(color.b)
 }
 
 fn background_color() -> u32 {
     BACKGROUND_COLOR.load(Ordering::Relaxed)
+}
+
+/// Has `browser`'s pages drawn on `BACKGROUND_COLOR`. CEF takes its
+/// background color only as a browser is created; DevTools' override
+/// changes it in an open one, as the theme changes. On CEF's thread.
+fn emulate_background(browser: &Browser) {
+    let color = background_color();
+    let message = format!(
+        r#"{{"id":3,"method":"Emulation.setDefaultBackgroundColorOverride","params":{{"color":{{"r":{},"g":{},"b":{},"a":1}}}}}}"#,
+        color >> 16 & 0xFF,
+        color >> 8 & 0xFF,
+        color & 0xFF,
+    );
+    if let Some(host) = browser.host() {
+        host.send_dev_tools_message(Some(message.as_bytes()));
+    }
 }
 
 /// The handlers for one browser, reporting through `handlers`.
@@ -1264,5 +1293,18 @@ fn first_string(list: &mut CefStringList) -> Option<String> {
         (sys::cef_string_list_value(raw, 0, &mut value) > 0)
             .then(|| CefString::from(std::ptr::from_ref(&value)).to_string())
             .filter(|url| !url.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opaque_argb;
+
+    #[test]
+    fn the_background_is_always_opaque() {
+        // A translucent theme color still gives CEF a fully opaque one:
+        // it takes no partial alpha, and Hyprland would blur behind it.
+        let color = gpui_kit::Rgba { r: 0x1a as f32 / 255., g: 0x1b as f32 / 255., b: 0x26 as f32 / 255., a: 0.5 };
+        assert_eq!(opaque_argb(color.into()), 0xFF1A_1B26);
     }
 }

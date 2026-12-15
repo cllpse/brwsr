@@ -4,6 +4,7 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 ## Unreleased
 
+- Under a dark theme, pages load on the theme's background in tabs already open when the theme changed too, not only in new ones; the color is always opaque.
 - Turning ad blocking off (or on) for a site takes effect on the reload again: since 0.16.12 the page's other requests kept the old choice until the tab left the address.
 - A playing video keeps the display awake again, and keeps its tab from sleeping: since 0.16.12 its reports were sent but never read.
 - Scrolling on the toolbar no longer moves the page when the pointer leaves.

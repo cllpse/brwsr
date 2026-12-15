@@ -134,8 +134,8 @@ pub fn init(cx: &mut App) {
         if let Some(mode) = partial.mode() {
             crate::client::set_color_scheme(Some(mode == ThemeMode::Dark));
         }
-        if let Some(bar) = partial.color("background") {
-            crate::client::set_background_color(bar);
+        if partial.mode() == Some(ThemeMode::Dark) {
+            crate::client::set_background_color(partial.color("background"));
         }
     }
     cx.spawn(async move |cx| {
@@ -155,8 +155,10 @@ fn apply_with(cx: &mut App, omarchy: Omarchy) {
     let look = omarchy.look(Theme::global(cx));
     // Pages follow the theme too, through `prefers-color-scheme`.
     crate::client::set_color_scheme(omarchy.colors.is_some().then(|| omarchy.dark(look.bar)));
-    if let Some(bar) = omarchy.color("background") {
-        crate::client::set_background_color(bar);
+    // Under pages, as the view shows before their first frame (see
+    // `client::set_background_color`): the theme's background when dark.
+    if omarchy.colors.is_some() {
+        crate::client::set_background_color(omarchy.dark(look.bar).then_some(look.bar));
     }
     Theme::update(cx, |theme| {
         if omarchy.colors.is_some() {
