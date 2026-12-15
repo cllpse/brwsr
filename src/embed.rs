@@ -410,16 +410,28 @@ unsafe extern "C" fn on_before_popup(
 
 // --- The pointer over Chromium's surfaces and the overlays ---
 
+/// The window's own surface, by protocol id. One: a process has one window
+/// (an incognito window is a process of its own, see `incognito.rs`), and
+/// so does `placed`, which every surface not an overlay's is taken to be
+/// in. A second window in a process would have its pages' pointer input
+/// given to the first window, at the first's page's place.
 static GPUI_SURFACE: AtomicU32 = AtomicU32::new(0);
 
 /// Connects GPUI's own pointer handling to Chromium's pages and the overlays
 /// above them. GPUI's surface gets the pointer only where nothing covers it;
 /// registering the foreign surface locator lets GPUI handle Wayland pointer
-/// events over embedded pages and overlays on its own thread.
+/// events over embedded pages and overlays on its own thread. Once per
+/// process (see `GPUI_SURFACE`).
 pub fn init_pointer(window: &gpui_kit::Window) {
     match crate::subsurface::surface_id_of(window) {
         Ok(surface_id) => {
-            GPUI_SURFACE.store(surface_id, Ordering::Relaxed);
+            let first = GPUI_SURFACE.compare_exchange(0, surface_id, Ordering::Relaxed, Ordering::Relaxed);
+            if let Err(had) = first {
+                // Kept for the first window, whose pages it already routes.
+                debug_assert!(false, "a second window ({surface_id}) in a process, after {had}: see GPUI_SURFACE");
+                eprintln!("brwsr: a second window's pages get no pointer input from GPUI");
+                return;
+            }
             gpui_linux::set_foreign_surface_locator(locate_foreign_surface);
         }
         Err(error) => {
