@@ -75,5 +75,12 @@ jobs:
           cp target/release/brwsr target/bundle-release/brwsr
           LD_LIBRARY_PATH=target/bundle-release cargo test --release --locked
 
+      # GPUI's Linux platform as brwsr patches it (the Wayland reader, the
+      # pointer and keyboard over pages and overlays), tested from its own
+      # folder: the workspace can't turn on its test-support feature.
+      - name: Test patched GPUI Linux
+        working-directory: patches/gpui-pre-linux
+        run: cargo test --release --locked --lib --no-default-features --features wayland,test-support --target-dir ../../target/gpui-linux-tests
+
       - name: Clippy
         run: cargo clippy --release --all-targets --locked -- -D warnings
