@@ -2059,8 +2059,7 @@ impl Browser {
         let searcher = Searcher::current_arc();
         let (prepared, now) = {
             let library = library::lock();
-            let history = library.history();
-            (suggest::cached(&history, library.generation(), &searcher), library::now())
+            (suggest::cached(&library, &searcher), library::now())
         };
         let suggestions = suggest::suggest_prepared(&text, complete, &prepared, now, &searcher);
         let completion = suggestions.completion.clone();
@@ -2086,8 +2085,7 @@ impl Browser {
         let searcher = Searcher::current_arc();
         let (prepared, now) = {
             let library = library::lock();
-            let history = library.history();
-            (suggest::cached(&history, library.generation(), &searcher), library::now())
+            (suggest::cached(&library, &searcher), library::now())
         };
         let rows = suggest::most_visited_prepared(&prepared, now);
         self.omnibox = Omnibox {
@@ -2191,8 +2189,7 @@ impl Browser {
             let mut library = library::lock();
             library.remove_history(&row.removes);
             let now = library::now();
-            let history = library.history();
-            (suggest::cached(&history, library.generation(), &searcher), now)
+            (suggest::cached(&library, &searcher), now)
         };
         let suggestions = if most_visited {
             Suggestions {

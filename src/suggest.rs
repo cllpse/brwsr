@@ -157,25 +157,31 @@ pub fn prepare(history: &[&Visited], searcher: &Searcher) -> Prepared {
     }
 }
 
-/// The prepared history for `generation` and `searcher`, built if it
-/// changed: keystrokes reuse it. The caller holds the library lock, so
-/// a build reads a history that isn't changing under it.
-static PREPARED: Mutex<Option<(u64, usize, Arc<Prepared>)>> = Mutex::new(None);
+/// The prepared history for `library` and `searcher`, built if either
+/// changed: keystrokes reuse it, without walking history to look. The
+/// caller holds the library lock, so a build reads a history that isn't
+/// changing under it. The searcher is kept, not only its address: a new
+/// one could otherwise come to the same address and match a stale entry.
+static PREPARED: Mutex<Option<PreparedFor>> = Mutex::new(None);
 
-pub fn cached(history: &[&Visited], generation: u64, searcher: &Arc<Searcher>) -> Arc<Prepared> {
-    let key = Arc::as_ptr(searcher) as usize;
-    if let Ok(mut slot) = PREPARED.lock() {
-        if let Some((seen_generation, seen_key, prepared)) = &*slot
-            && *seen_generation == generation
-            && *seen_key == key
-        {
-            return prepared.clone();
-        }
-        let built = Arc::new(prepare(history, searcher));
-        *slot = Some((generation, key, built.clone()));
-        return built;
+/// A prepared history, with the history's generation and the searcher
+/// it was prepared for.
+type PreparedFor = (u64, Arc<Searcher>, Arc<Prepared>);
+
+pub fn cached(library: &crate::library::Library, searcher: &Arc<Searcher>) -> Arc<Prepared> {
+    let generation = library.generation();
+    let Ok(mut slot) = PREPARED.lock() else {
+        return Arc::new(prepare(&library.history(), searcher));
+    };
+    if let Some((seen_generation, seen_searcher, prepared)) = &*slot
+        && *seen_generation == generation
+        && Arc::ptr_eq(seen_searcher, searcher)
+    {
+        return prepared.clone();
     }
-    Arc::new(prepare(history, searcher))
+    let built = Arc::new(prepare(&library.history(), searcher));
+    *slot = Some((generation, searcher.clone(), built.clone()));
+    built
 }
 
 /// The suggestions for `text`, completed inline if `complete` (not right
@@ -731,6 +737,24 @@ mod tests {
 
     fn searcher() -> Searcher {
         Searcher::with(&[])
+    }
+
+    #[test]
+    fn caches_prepared_history_per_change_and_searcher() {
+        let mut library = crate::library::Library::in_memory();
+        library.visit("https://a.example/", "A", false);
+        let engines = Arc::new(searcher());
+        let first = super::cached(&library, &engines);
+        assert!(Arc::ptr_eq(&first, &super::cached(&library, &engines)));
+        // Another searcher, though alike: the engines may have changed.
+        let other = Arc::new(searcher());
+        assert!(!Arc::ptr_eq(&first, &super::cached(&library, &other)));
+        // History changed.
+        let before = super::cached(&library, &other);
+        library.visit("https://b.example/", "B", false);
+        let after = super::cached(&library, &other);
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(after.pages.len(), 2);
     }
 
     fn suggest(text: &str, complete: bool, history: &[Visited], now: u64) -> Suggestions {
