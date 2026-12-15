@@ -106,6 +106,13 @@ const FLOATING_SIDE: f32 = 0.15;
 /// `toolbar::elevation_5`) and less elsewhere.
 const SHADOW_REACH: f32 = 40.;
 
+/// The floating toolbar's outline: a pixel of black over its own color, so
+/// its edge stands out a little from the page under it, in any theme. More
+/// over a dark bar than a light one, as the same darkening shows less there.
+fn floating_outline(bar: Hsla) -> Hsla {
+    hsla(0., 0., 0., if bar.l < 0.5 { 0.35 } else { 0.1 })
+}
+
 /// How far the shadow of the context menu and of the suggestions reaches past
 /// them: 19 px below (4 px down, 3 px spread and three times the 4 px blur
 /// of `toolbar::elevation_3`), less elsewhere.
@@ -3780,6 +3787,18 @@ impl Render for Browser {
                     .when_some(small.filter(|_| shape.small > 0.), |this, small| {
                         this.child(small.absolute().inset_0().opacity(shape.small))
                     })
+                    // Its outline (`floating_outline`), over the rest and out
+                    // of the layout: a border of the toolbar itself would
+                    // move everything in it by its width. It takes no
+                    // pointer input.
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(height / 2.))
+                            .border_1()
+                            .border_color(floating_outline(look.bar)),
+                    )
                     .when(!full, |this| {
                         this.on_click(cx.listener(|this, _, window, cx| this.focus_address(window, cx)))
                     }),

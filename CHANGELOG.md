@@ -4,6 +4,8 @@ What went into each release, newest first. Each version's page on [GitHub's rele
 
 ## Unreleased
 
+- **The floating toolbar's outline.** A faint dark edge sets the toolbar displayed on top of the page apart from the page under it, in light and dark themes.
+
 ## 0.16.12 (15 December 2026)
 
 - **Force dark mode, per site.** The Dark pages button forces dark mode on the site in front, and is shown only under a dark theme: it starts off, remembers its choice for that site across quits, and a different site's tab is unaffected until forced there. The Dark pages setting no longer darkens every site by itself; it allows the button.
