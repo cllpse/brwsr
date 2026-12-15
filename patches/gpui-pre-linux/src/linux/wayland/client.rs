@@ -751,7 +751,7 @@ impl WaylandClientStatePtr {
         text_input.enable();
         text_input.set_content_type(ContentHint::None, ContentPurpose::Normal);
         let mut cursor_rectangle = None;
-        if let Some(window) = state.keyboard_focused_window.clone() {
+        if let Some(window) = state.keyboard_window() {
             drop(state);
             if let Some(area) = window.get_ime_area() {
                 let area = ImeCursorRectangle::from(area);
@@ -1750,7 +1750,7 @@ impl WaylandConnection {
         ) else {
             return;
         };
-        if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
+        if state.mouse_focused_window.is_some() || state.keyboard_window().is_some() {
             state.clipboard.set_primary(item);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
@@ -1786,7 +1786,7 @@ impl WaylandConnection {
         ) else {
             return;
         };
-        if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
+        if state.mouse_focused_window.is_some() || state.keyboard_window().is_some() {
             state.clipboard.set(item);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
@@ -1813,11 +1813,8 @@ impl WaylandConnection {
     }
 
     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
-        self.0
-            .borrow_mut()
-            .keyboard_focused_window
-            .as_ref()
-            .map(|window| window.handle())
+        // brwsr: focus on a page or an overlay is its window's too.
+        self.0.borrow().keyboard_window().map(|window| window.handle())
     }
 
     pub(crate) fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
@@ -1840,7 +1837,7 @@ impl WaylandConnection {
         }
 
         let client_state = self.0.borrow();
-        let active_window = client_state.keyboard_focused_window.as_ref();
+        let active_window = client_state.keyboard_window();
         inner(active_window.map(|aw| aw.surface()))
     }
 }
@@ -2667,9 +2664,20 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
         let client = this.get_client();
         let mut state = client.borrow_mut();
         match event {
-            zwp_text_input_v3::Event::Enter { .. } => {
+            zwp_text_input_v3::Event::Enter { surface } => {
+                // brwsr: a Chromium page has its own text input, which
+                // GPUI's enabled beside it would compete with for the
+                // input method; GPUI's own surface and the overlays above
+                // the page (the floating toolbar's field) take GPUI's.
+                let page = get_window(&mut state, &surface.id()).is_none()
+                    && locate_foreign_surface(surface.id().protocol_id())
+                        .is_some_and(|foreign| foreign.kind == ForeignSurfaceKind::Page);
                 drop(state);
-                this.enable_ime();
+                if page {
+                    this.disable_ime();
+                } else {
+                    this.enable_ime();
+                }
             }
             zwp_text_input_v3::Event::Leave { .. } => {
                 drop(state);
@@ -2677,7 +2685,8 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
             }
             zwp_text_input_v3::Event::CommitString { text } => {
                 state.composing = false;
-                let Some(window) = state.keyboard_focused_window.clone() else {
+                // brwsr: an overlay's text goes to the window under it.
+                let Some(window) = state.keyboard_window() else {
                     return;
                 };
 
@@ -2707,7 +2716,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
             zwp_text_input_v3::Event::Done { serial } => {
                 let last_serial = state.serial_tracker.get(SerialKind::InputMethod);
                 state.serial_tracker.update(SerialKind::InputMethod, serial);
-                let Some(window) = state.keyboard_focused_window.clone() else {
+                let Some(window) = state.keyboard_window() else {
                     return;
                 };
 
@@ -3008,7 +3017,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
                 match button_state {
                     wl_pointer::ButtonState::Pressed => {
-                        if let Some(window) = state.keyboard_focused_window.clone() {
+                        if let Some(window) = state.keyboard_window() {
                             if state.composing && state.text_input.is_some() {
                                 drop(state);
                                 // text_input_v3 don't have something like a reset function
