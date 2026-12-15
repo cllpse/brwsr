@@ -200,12 +200,18 @@ impl Library {
     }
 
     /// Links `entries` in, least recently visited first, as saved.
+    /// A page saved twice (a file edited by hand, or merged) keeps its
+    /// later, more recent entry: linking its slot in again without
+    /// unlinking it would loop the list on itself.
     fn load_history(&mut self, entries: Vec<Visited>) {
         for entry in entries {
             let slot = self.slot_for(entry.url.clone());
-            self.nodes[slot].entry = Some(entry);
+            if self.nodes[slot].entry.replace(entry).is_some() {
+                self.unlink(slot);
+            } else {
+                self.live += 1;
+            }
             self.link_tail(slot);
-            self.live += 1;
         }
     }
 
@@ -514,6 +520,25 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loads_a_page_saved_twice_once() {
+        let page = |url: &str, last: u64| Visited {
+            url: url.to_string(),
+            title: String::new(),
+            first: last,
+            last,
+            visits: 1,
+            typed: 0,
+            recent: vec![last],
+        };
+        let mut library = Library::in_memory();
+        // Twice in a row, which linked the slot to itself, and apart.
+        library.load_history(vec![page("https://a.example/", 1), page("https://a.example/", 2), page("https://b.example/", 3), page("https://a.example/", 4)]);
+        let pages: Vec<_> = library.history().iter().map(|entry| (entry.url.as_str(), entry.last)).collect();
+        assert_eq!(pages, [("https://b.example/", 3), ("https://a.example/", 4)]);
+        assert_eq!(library.live, 2);
+    }
 
     #[test]
     fn counts_visits_once_per_page() {
