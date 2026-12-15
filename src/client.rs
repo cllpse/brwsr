@@ -687,6 +687,16 @@ wrap_load_handler! {
             can_go_back: ::std::os::raw::c_int,
             can_go_forward: ::std::os::raw::c_int,
         ) {
+            // The color under the page again: a new document goes back to
+            // the one the browser was created with, not the override's, so
+            // a tab made before the theme changed lost it on every load.
+            // Sent as loading starts, it didn't hold (the old document's
+            // still in front then); as loading ends it does (both seen on
+            // screen, 2026-12-15). Until then such a tab's page shows the
+            // old color, where it sets none of its own.
+            if is_loading == 0 && let Some(browser) = _browser.as_deref() {
+                emulate_background(browser);
+            }
             self.handlers.update(move |state| {
                 state.loading = is_loading != 0;
                 state.can_go_back = can_go_back != 0;
